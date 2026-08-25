@@ -15,7 +15,7 @@ import {
     syncMissingDefaults
 } from './configEditor.js'
 import { readSchedule, writeSchedule, remapExclusionsAfterDelete } from './scheduleStore.js'
-import { appendRun, combineRuns, historyFilePath, readRuns } from './historyStore.js'
+import { appendRun, combineRuns, historyFilePath, normalizeRunRecord, readRuns } from './historyStore.js'
 import { deleteStoredSessions, listStoredSessions } from './sessionStore.js'
 import { AccountEditorError, accountDetail, upsertAccount, deleteAccount, refreshProcessEnv, readEnvAccounts } from './accountEditor.js'
 import { createUiHandler } from './staticServer.js'
@@ -449,13 +449,18 @@ const requestHandler = async (req, res) => {
                 return sendJson(res, 200, { runs, total, count: runs.length, inMemoryOnly: false, file: historyFilePath(projectRoot) })
             }
             const limit = clampInt(url.searchParams.get('limit'), 1, RUN_HISTORY, RUN_HISTORY)
-            const runs = pm.getHistory().slice(0, limit).map(toHistoryRecord)
+            // Normalized like readRuns: a redemption logged by an old child must not
+            // surface as negative collected in the dashboard.
+            const runs = pm.getHistory().slice(0, limit).map(entry => normalizeRunRecord(toHistoryRecord(entry)))
             return sendJson(res, 200, { runs, count: runs.length, inMemoryOnly: true })
         }
 
         // account overview (memory + persisted history, so stats survive restarts)
         if (method === 'GET' && pathname === '/accounts') {
-            const runs = combineRuns(pm.getHistory().map(toHistoryRecord), readRuns(projectRoot, { limit: 100 }).runs)
+            const runs = combineRuns(
+                pm.getHistory().map(entry => normalizeRunRecord(toHistoryRecord(entry))),
+                readRuns(projectRoot, { limit: 100 }).runs
+            )
             const accounts = mergeAccountStats(loadAccounts(), runs)
             return sendJson(res, 200, { accounts, count: accounts.length })
         }

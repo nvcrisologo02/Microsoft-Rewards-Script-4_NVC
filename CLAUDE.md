@@ -41,6 +41,8 @@ Un error que se escapa al event loop (throw dentro de un callback de EventEmitte
 
 Cada registro del historial lleva `chainId` (compartido por las pasadas de una cadena) y `pass`. `mergeAccountStats` agrupa por cadena antes de calcular, porque leer la última pasada es leer justo la que ya no encontró nada — sin eso «Último run» sale 0 casi todos los días. Los registros anteriores a `chainId` no lo llevan y cuentan como cadena de uno, así que no hay migración.
 
+**«Collected» significa ganado, no delta de balance.** Un canje automático a mitad de run hunde el balance final (17/08: 14338 → 50) y el delta puro registraría una «ganancia» de -14288 que descuadra acumulados y gráficos. El hijo reconcilia en `src/util/PointsReconciliation.ts`: con delta negativo reporta la suma de `pointsBySource` como ganado, loguea el canje aparte (`REDEMPTION`, con `redeemedPoints` inferido) y `ACCOUNT-END` lleva el balance **real** (ya no cumple `currentBalance = previousBalance + pointsGained`). Los registros legados con collected negativo se reinterpretan en lectura — `normalizeRunRecord` en `historyStore.js` (aplicado en `readRuns` y al servir los runs en memoria) más un clamp de defensa en `groupIntoChains` — sin tocar el NDJSON en disco.
+
 En `mergeAccountStats`, `streakProtection` y `streakCounter` se buscan **por separado**: un registro puede traer el objeto de protección con el contador a `null` dentro, y una sola búsqueda dejaría oculto un contador que sigue estando unos registros más atrás.
 
 Las pruebas de `scripts/api/**` ya no están huérfanas: `npm test` = `test:unit` (src) + `test:api`.

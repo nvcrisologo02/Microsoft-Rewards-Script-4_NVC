@@ -161,9 +161,12 @@ function groupIntoChains(results) {
     }
 
     // Each chain arrives newest-pass-first, matching the newest-first input.
+    // Negative collected is a legacy redemption record (an auto-redeem mid-run
+    // stored the net balance delta, e.g. -14288 on 17/08): earning is never
+    // negative, so it counts as 0 instead of eating the accumulated total.
     return chains.map(passes => ({
         when: passes[0]?.when ?? null,
-        collected: passes.reduce((sum, pass) => sum + (pass.collected || 0), 0),
+        collected: passes.reduce((sum, pass) => sum + Math.max(0, pass.collected || 0), 0),
         balance: passes.find(pass => pass.balance != null)?.balance ?? null,
         success: passes[0]?.success ?? null,
         error: passes[0]?.error ?? null

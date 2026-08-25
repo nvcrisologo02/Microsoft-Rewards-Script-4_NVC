@@ -20,6 +20,7 @@ import { checkNodeVersion } from './util/Validator'
 import { runScheduled } from './util/Scheduler'
 import { formatRunSummary, formatPointsBySource } from './util/RunSummary'
 import { EarningsHistory, ZERO_STREAK_ALERT_THRESHOLD } from './util/EarningsHistory'
+import { reconcileCollectedPoints } from './util/PointsReconciliation'
 import { installTlsPeerCertificateGuard } from './util/TlsGuard'
 import { fatalErrorGuard } from './util/FatalErrorGuard'
 import { ActivityGaps } from './functions/activities/rewards/ActivityGaps'
@@ -67,6 +68,8 @@ interface AccountStats {
 interface AccountRunResult {
     initialPoints: number
     collectedPoints: number
+    /** Real end-of-run balance. Not initial+collected: a redemption mid-run breaks that identity. */
+    finalPoints?: number
     skippedForBotWarning?: boolean
 }
 
@@ -603,7 +606,9 @@ export class MicrosoftRewardsBot {
                 if (result) {
                     const collectedPoints = result.collectedPoints ?? 0
                     const accountInitialPoints = result.initialPoints ?? 0
-                    const accountFinalPoints = accountInitialPoints + collectedPoints
+                    // The real balance when Main reports it: after a mid-run redemption
+                    // initial+collected no longer equals what the account actually holds.
+                    const accountFinalPoints = result.finalPoints ?? accountInitialPoints + collectedPoints
 
                     if (result.skippedForBotWarning) {
                         accountStats.push({
@@ -1068,7 +1073,19 @@ export class MicrosoftRewardsBot {
                 }
 
                 const finalPoints = await this.browser.func.getCurrentPoints()
-                const collectedPoints = finalPoints - initialPoints
+                const { collectedPoints, redeemedPoints } = reconcileCollectedPoints({
+                    initialPoints,
+                    finalPoints,
+                    pointsBySource: this.pointsBySource
+                })
+
+                if (redeemedPoints > 0) {
+                    this.logger.warn(
+                        'main',
+                        'REDEMPTION',
+                        `Points were redeemed during this run (auto-redeem) | redeemedPoints=${redeemedPoints} | previousBalance=${initialPoints} | currentBalance=${finalPoints} | earnedThisRun=${collectedPoints}`
+                    )
+                }
 
                 this.logger.info(
                     'main',
@@ -1101,7 +1118,8 @@ export class MicrosoftRewardsBot {
 
                 return {
                     initialPoints,
-                    collectedPoints: collectedPoints || 0
+                    collectedPoints: collectedPoints || 0,
+                    finalPoints
                 }
             })
         } finally {

@@ -57,6 +57,18 @@ test('los registros antiguos sin chainId son cada uno su propia cadena', () => {
     assert.equal(a.totalCollected, 75)
 })
 
+test('un canje registrado como collected negativo no resta del acumulado', () => {
+    // Registro legado del 17/08 (anterior a la normalización): el canje automático
+    // dejó collected=-14288; el acumulado debe ignorarlo, no absorberlo.
+    const runs = [
+        run('2026-08-18T05:07:00Z', { chainId: 'C2', pass: 1, collected: 172, balance: 222 }),
+        run('2026-08-17T05:18:00Z', { chainId: 'C1', pass: 1, collected: -14288, balance: 50 })
+    ]
+    const [a] = mergeAccountStats(ACCOUNTS, runs)
+    assert.equal(a.totalCollected, 172)
+    assert.equal(a.lastCollected, 172)
+})
+
 test('registros con y sin chainId conviven', () => {
     const runs = [
         run('2026-08-05T09:59:00Z', { chainId: 'C1', pass: 2, collected: 20, balance: 120 }),
