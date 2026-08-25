@@ -6,7 +6,14 @@ import { fileURLToPath } from 'node:url'
 
 import { ProcessManager } from './processManager.js'
 import { buildExcludedAccountsEnv, buildSingleAccountEnv, loadAccounts, mergeAccountStats } from './accounts.js'
-import { validateConfig, deepMerge, readConfig, writeConfigAtomic } from './configEditor.js'
+import {
+    validateConfig,
+    deepMerge,
+    readConfig,
+    writeConfigAtomic,
+    diffConfig,
+    syncMissingDefaults
+} from './configEditor.js'
 import { readSchedule, writeSchedule, remapExclusionsAfterDelete } from './scheduleStore.js'
 import { appendRun, combineRuns, historyFilePath, readRuns } from './historyStore.js'
 import { deleteStoredSessions, listStoredSessions } from './sessionStore.js'
@@ -54,9 +61,6 @@ const STOP_TIMEOUT_MS = integerSetting('API_STOP_TIMEOUT_MS', envStr('API_STOP_T
 const ALLOW_ENV_OVERRIDES = envBool('API_ALLOW_ENV_OVERRIDES', false)
 const REVEAL_ENABLED = envBool('API_ALLOW_CONFIG_REVEAL', false)
 const ALLOW_CONFIG_WRITE = envBool('API_ALLOW_CONFIG_WRITE', false)
-// Writing to the crontab is a meaningfully different trust level than
-// starting/stopping a run, so it gets its own opt-in flag rather than
-// riding along with API_MODE=true for free.
 const ALLOW_SCHEDULE_WRITE = envBool('API_ALLOW_SCHEDULE_WRITE', false)
 const ALLOW_ACCOUNT_WRITE = envBool('API_ALLOW_ACCOUNT_WRITE', false)
 
@@ -92,10 +96,6 @@ if (containsControlCharacters(HOST) || containsControlCharacters(CORS_ORIGIN)) {
     process.exit(1)
 }
 
-// Forward bot stdout/stderr to the API server's own output streams so that
-// container logs (docker logs) continue to show the bot's output regardless
-// of which mode started the run. Controller messages (run start/stop lifecycle
-// events from ProcessManager) are included - they are low-volume and useful.
 pm.on('log', entry => {
     const line = (entry.raw ?? entry.message ?? '') + '\n'
     if (entry.source === 'stderr') process.stderr.write(line)
@@ -144,7 +144,8 @@ function toHistoryRecord(entry) {
             balance: a.finalPoints ?? a.live?.balance ?? null,
             success: a.success,
             error: a.error,
-            streakProtection: a.streakProtection ?? null
+            streakProtection: a.streakProtection ?? null,
+            edgeBrowsing: a.edgeBrowsing ?? null
         }))
     }
 }
@@ -377,6 +378,8 @@ const requestHandler = async (req, res) => {
                     'GET /diagnostics',
                     'GET /events',
                     'GET /config',
+                    'GET /config/diff',
+                    'POST /config/sync',
                     'GET /schedule',
                     'POST /start',
                     'POST /stop',
@@ -619,6 +622,39 @@ const requestHandler = async (req, res) => {
             const reveal = REVEAL_ENABLED && Boolean(TOKEN) && url.searchParams.get('reveal') === '1'
             const data = reveal ? loaded.data : redactSecrets(loaded.data)
             return sendJson(res, 200, { path: loaded.path, redacted: !reveal, config: data })
+        }
+
+        if (method === 'GET' && pathname === '/config/diff') {
+            try {
+                const { addedKeys } = await diffConfig(projectRoot, {
+                    validatorModule: envStr('API_VALIDATOR_MODULE')
+                })
+                return sendJson(res, 200, { addedKeys, upToDate: addedKeys.length === 0 })
+            } catch (err) {
+                return sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) })
+            }
+        }
+
+        if (method === 'POST' && pathname === '/config/sync') {
+            if (!ALLOW_CONFIG_WRITE) {
+                return sendJson(res, 403, {
+                    error: 'Config writes are disabled. Set API_ALLOW_CONFIG_WRITE=true to enable.'
+                })
+            }
+            try {
+                const result = await syncMissingDefaults(projectRoot, {
+                    validatorModule: envStr('API_VALIDATOR_MODULE')
+                })
+                if (result.patched) {
+                    pm.note(
+                        'info',
+                        `config.json patched with ${result.addedKeys.length} missing key(s) via API /config/sync.`
+                    )
+                }
+                return sendJson(res, 200, { ...result, appliesOnNextRun: true })
+            } catch (err) {
+                return sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) })
+            }
         }
 
         // sched read

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { filterLinkOfferUrls, linkOfferVisitKey } from './Workers'
+import { filterLinkOfferUrls, linkOfferVisitKey } from './activities/rewards/LinkOffers'
 
 const NEWS = 'https://www.bing.com/search?q=Bing%20news%20quiz&form=ML2BF3&PROGRAMNAME=BingDailyOfferIN'
 const PUZZLE = 'https://www.bing.com/spotlight/imagepuzzle?form=ML2BF0&PROGRAMNAME=BingDailyOfferIN'

@@ -15,19 +15,20 @@ import type { PageSnapshot } from './browser/ReactFunc'
 import { IpcLog, Logger } from './logging/Logger'
 import Utils, { isBrowserClosedError } from './util/Utils'
 import { loadAccounts, loadConfig } from './util/Load'
-import { clearStorageState, closeSessionStore } from './util/SessionStore'
+import { closeSessionStore, loadResolvedRegion, saveResolvedRegion } from './util/SessionStore'
 import { checkNodeVersion } from './util/Validator'
 import { runScheduled } from './util/Scheduler'
 import { formatRunSummary, formatPointsBySource } from './util/RunSummary'
 import { EarningsHistory, ZERO_STREAK_ALERT_THRESHOLD } from './util/EarningsHistory'
 import { installTlsPeerCertificateGuard } from './util/TlsGuard'
 import { fatalErrorGuard } from './util/FatalErrorGuard'
+import { ActivityGaps } from './functions/activities/rewards/ActivityGaps'
+import { normalizeCountry, resolveAccountLocale } from './util/Locale'
+import type { AccountLocale } from './util/Locale'
 
 import { Login } from './browser/auth/Login'
-import { Workers } from './functions/Workers'
 import Activities from './functions/Activities'
-import { SearchManager } from './functions/SearchManager'
-import { PunchcardManager } from './functions/PunchcardManager'
+import { SearchManager } from './functions/activities/search/SearchManager'
 
 import type { Account } from './interface/Account'
 import HttpClient from './util/Http'
@@ -61,6 +62,12 @@ interface AccountStats {
     duration: number
     success: boolean
     error?: string
+}
+
+interface AccountRunResult {
+    initialPoints: number
+    collectedPoints: number
+    skippedForBotWarning?: boolean
 }
 
 const executionContext = new AsyncLocalStorage<ExecutionContext>()
@@ -100,6 +107,8 @@ export class MicrosoftRewardsBot {
 
     public userData: UserData
     public pointsBySource: Record<string, number> = {}
+    public activityGaps = new ActivityGaps()
+    public accountLocale: AccountLocale
 
     /**
      * Records a credit and attributes it to the mechanism that earned it, so a
@@ -115,10 +124,14 @@ export class MicrosoftRewardsBot {
     public nextActions: Record<string, string> = {}
     public nextRouterStateTree = ''
     public reactSnapshot: PageSnapshot | null = null
+    public reactSnapshots: { mobile: PageSnapshot | null; desktop: PageSnapshot | null } = {
+        mobile: null,
+        desktop: null
+    }
+    public searchTopicsCache: { key: string; topics: Promise<string[]> } | null = null
 
     public accessToken = ''
     public cookies: { mobile: Cookie[]; desktop: Cookie[] }
-    public restoredSession: { mobile: boolean; desktop: boolean } = { mobile: false, desktop: false }
     private fingerprintMobile?: BrowserFingerprintWithHeaders
     private fingerprintDesktop?: BrowserFingerprintWithHeaders
 
@@ -129,9 +142,7 @@ export class MicrosoftRewardsBot {
 
     private browserFactory: Browser = new Browser(this)
     private accounts: Account[]
-    public workers: Workers
     private searchManager: SearchManager
-    private punchcardManager: PunchcardManager
     private login = new Login(this)
 
     public http!: HttpClient
@@ -146,13 +157,12 @@ export class MicrosoftRewardsBot {
             currentPoints: 0,
             gainedPoints: 0
         }
+        this.accountLocale = resolveAccountLocale({ langCode: 'en', geoLocale: 'US' })
         this.logger = new Logger(this)
         this.accounts = []
         this.cookies = { mobile: [], desktop: [] }
         this.utils = new Utils()
-        this.workers = new Workers(this)
         this.searchManager = new SearchManager(this)
-        this.punchcardManager = new PunchcardManager(this)
         this.browser = {
             func: new BrowserFunc(this),
             utils: new BrowserUtils(this),
@@ -169,27 +179,18 @@ export class MicrosoftRewardsBot {
         return getCurrentContext().account?.email || null
     }
 
-    get currentSessionWasRestored(): boolean {
-        return this.isMobile ? this.restoredSession.mobile : this.restoredSession.desktop
-    }
-
-    setCurrentSessionRestored(restored: boolean): void {
-        if (this.isMobile) this.restoredSession.mobile = restored
-        else this.restoredSession.desktop = restored
-    }
-
-    async repairCurrentBrowserSession(reason: string): Promise<boolean> {
+    async refreshCurrentRewardsContext(reason: string): Promise<boolean> {
         const context = getCurrentContext()
         const account = context.account
         let page = context.isMobile ? this.mainMobilePage : this.mainDesktopPage
         let recoverySession: BrowserSession | null = null
-        let repairSucceeded = false
+        let refreshSucceeded = false
 
         if (!account?.email) {
             this.logger.debug(
                 this.isMobile,
-                'SESSION-REPAIR',
-                `Cannot repair session | reason=${reason} | account=unavailable`
+                'CONTEXT-REFRESH',
+                `Cannot refresh rewards context | reason=${reason} | account=unavailable`
             )
             return false
         }
@@ -197,18 +198,11 @@ export class MicrosoftRewardsBot {
         try {
             this.logger.warn(
                 this.isMobile,
-                'SESSION-REPAIR',
-                `Restored session appears stale | reason=${reason} | clearing restored browser state and signing in again`
+                'CONTEXT-REFRESH',
+                `Refreshing rewards browser context after request failure | reason=${reason}`
             )
 
-            if (page && !page.isClosed()) {
-                await this.browser.func.clearActiveSessionState(page, account.email, 'SESSION-REPAIR')
-            } else {
-                clearStorageState(this.config.sessionPath, account.email, context.isMobile)
-                if (context.isMobile) this.cookies.mobile = []
-                else this.cookies.desktop = []
-                this.browser.func.resetHttpJars()
-
+            if (!page || page.isClosed()) {
                 recoverySession = await this.browserFactory.createBrowser(account)
                 page = await recoverySession.context.newPage()
                 if (context.isMobile) {
@@ -218,35 +212,41 @@ export class MicrosoftRewardsBot {
                     this.mainDesktopPage = page
                     this.fingerprintDesktop = recoverySession.fingerprint
                 }
+
+                await this.login.login(page, account)
+            } else {
+                this.nextActions = {}
+                this.nextRouterStateTree = ''
+                this.reactSnapshot = null
+                await this.browser.func.synchronizeActiveBrowserCookies('CONTEXT-REFRESH-COOKIE-SEED', true)
+                try {
+                    await this.browser.func.bootstrap(page)
+                } catch {
+                    await this.login.login(page, account)
+                }
             }
 
-            this.nextActions = {}
-            this.nextRouterStateTree = ''
-            this.reactSnapshot = null
-
-            await this.login.login(page, account)
-            await this.browser.func.checkpointActiveSession('SESSION-REPAIR')
+            await this.browser.func.checkpointActiveSession('CONTEXT-REFRESH')
 
             const refreshedCookies = await page.context().cookies()
-            this.setCurrentSessionRestored(false)
             this.logger.info(
                 this.isMobile,
-                'SESSION-REPAIR',
-                `Session repaired successfully | cookies=${refreshedCookies.length}`,
+                'CONTEXT-REFRESH',
+                `Rewards context refreshed successfully | cookies=${refreshedCookies.length}`,
                 'green'
             )
-            repairSucceeded = true
+            refreshSucceeded = true
             return true
         } catch (error) {
             this.logger.error(
                 this.isMobile,
-                'SESSION-REPAIR',
-                `Session repair failed | reason=${reason} | message=${error instanceof Error ? error.message : String(error)}`
+                'CONTEXT-REFRESH',
+                `Rewards context refresh failed | reason=${reason} | message=${error instanceof Error ? error.message : String(error)}`
             )
             return false
         } finally {
             if (recoverySession) {
-                await this.browser.func.closeBrowser(recoverySession.context, account.email, repairSucceeded)
+                await this.browser.func.closeBrowser(recoverySession.context, account.email, refreshSucceeded)
             }
         }
     }
@@ -256,22 +256,31 @@ export class MicrosoftRewardsBot {
         this.warnExperimental()
     }
 
-    // Move to utils
     private warnExperimental(): void {
         const exp = this.config.experimental
-        const enabled = [exp.apiSearch && 'apiSearch', exp.apiSearchOnBing && 'apiSearchOnBing'].filter(
+        const searchFeatures = [exp.apiSearch && 'apiSearch', exp.apiSearchOnBing && 'apiSearchOnBing'].filter(
             Boolean
         ) as string[]
-        if (!enabled.length) return
 
-        this.logger.warn(
-            'main',
-            'EXPERIMENTAL',
-            `${enabled.join(' + ')} enabled - these perform searches over HTTP with no real browser. ` +
-                `This path is EXPERIMENTAL and UNSAFE and may get your account flagged or banned. ` +
-                `Disable it under config.experimental if you are unsure.`,
-            'redBright'
-        )
+        if (searchFeatures.length) {
+            this.logger.warn(
+                'main',
+                'EXPERIMENTAL',
+                `${searchFeatures.join(' + ')} enabled - these perform searches over HTTP with no real browser. ` +
+                    `This path is EXPERIMENTAL and UNSAFE and may get your account flagged or banned. ` +
+                    `Disable it under config.experimental if you are unsure.`,
+                'redBright'
+            )
+        }
+
+        if (exp.edgeBrowsing) {
+            this.logger.warn(
+                'main',
+                'EXPERIMENTAL',
+                'edgeBrowsing enabled - the Edge browsing activity will be reported over HTTP in the background. ' +
+                    'This integration is experimental; disable it under config.experimental if it behaves unexpectedly.'
+            )
+        }
     }
 
     /**
@@ -320,6 +329,20 @@ export class MicrosoftRewardsBot {
         } else {
             await this.runTasks(this.accounts, runStartTime)
         }
+    }
+
+    /**
+     * Logs the promotion types the runner could not solve this account, so a new
+     * Microsoft promotionType shows up in the logs instead of dying silently.
+     */
+    private reportActivityGaps(): void {
+        const groups = this.activityGaps.summarize()
+        if (!groups.length) return
+        const detail = groups.map(g => `${g.type} x${g.count}${g.points > 0 ? ` (${g.points} pts)` : ''}`).join(' | ')
+        const message = `Unsupported activity types this run: ${detail}`
+        if (groups.some(g => g.points > 0)) this.logger.warn('main', 'ACTIVITY-GAPS', message)
+        else void this.logger.info('main', 'ACTIVITY-GAPS', message)
+        this.activityGaps.clear()
     }
 
     private logRunSummary(stats: AccountStats[], runStartTime: number): void {
@@ -542,29 +565,37 @@ export class MicrosoftRewardsBot {
             const accountEmail = account.email
             this.userData.userName = this.utils.getEmailUsername(accountEmail)
             this.userData.timezoneOffset = String(new Date().getTimezoneOffset())
-            this.userData.langCode = account.langCode ?? 'en'
 
             try {
+                const cachedRegion =
+                    account.geoLocale === 'auto' ? loadResolvedRegion(this.config.sessionPath, accountEmail) : undefined
+                this.accountLocale = resolveAccountLocale(account, cachedRegion)
+                this.userData.langCode = this.accountLocale.language
+                this.userData.geoLocale = this.accountLocale.country ?? 'US'
+
                 this.logger.info(
                     'main',
                     'ACCOUNT-START',
-                    `Starting account: ${accountEmail} | geoLocale: ${account.geoLocale}`
+                    `Starting account: ${accountEmail} | geoLocale: ${account.geoLocale} | locale: ${this.accountLocale.locale}${
+                        cachedRegion ? ` | cachedRegion: ${cachedRegion}` : ''
+                    }`
                 )
 
-                this.http = new HttpClient(account.proxy)
+                this.http = new HttpClient(account.proxy, {
+                    'Accept-Language': this.accountLocale.acceptLanguage
+                })
 
                 // Guarded so that an error escaping into the event loop fails this account
                 // instead of the whole run; the catch below only sees the flow's own errors.
-                const result: { initialPoints: number; collectedPoints: number } | undefined =
-                    await fatalErrorGuard.guard(
-                        this.Main(account).catch(error => {
-                            void this.logger.error(
-                                true,
-                                'FLOW',
-                                `Mobile flow failed for ${accountEmail}: ${error instanceof Error ? error.message : String(error)}`
-                            )
-                            return undefined
-                        })
+                const result: AccountRunResult | undefined = await fatalErrorGuard.guard(
+                    this.Main(account).catch(error => {
+                        void this.logger.error(
+                            true,
+                            'FLOW',
+                            `Mobile flow failed for ${accountEmail}: ${error instanceof Error ? error.message : String(error)}`
+                        )
+                        return undefined
+                    })
                     )
 
                 const durationSeconds = ((Date.now() - accountStartTime) / 1000).toFixed(1)
@@ -574,21 +605,39 @@ export class MicrosoftRewardsBot {
                     const accountInitialPoints = result.initialPoints ?? 0
                     const accountFinalPoints = accountInitialPoints + collectedPoints
 
-                    accountStats.push({
-                        email: accountEmail,
-                        initialPoints: accountInitialPoints,
-                        finalPoints: accountFinalPoints,
-                        collectedPoints: collectedPoints,
-                        duration: parseFloat(durationSeconds),
-                        success: true
-                    })
+                    if (result.skippedForBotWarning) {
+                        accountStats.push({
+                            email: accountEmail,
+                            initialPoints: accountInitialPoints,
+                            finalPoints: accountInitialPoints,
+                            collectedPoints: 0,
+                            duration: parseFloat(durationSeconds),
+                            success: false,
+                            error: 'Microsoft bot-score warning detected'
+                        })
 
-                    this.logger.info(
-                        'main',
-                        'ACCOUNT-END',
-                        `Completed account: ${accountEmail} | pointsGained=${collectedPoints} | previousBalance=${accountInitialPoints} | currentBalance=${accountFinalPoints} | durationSeconds=${durationSeconds}`,
-                        'green'
-                    )
+                        this.logger.warn(
+                            'main',
+                            'ACCOUNT-SKIP',
+                            `Skipped account: ${accountEmail} | reason=Fraud_UserWarning_BotScore_UX | durationSeconds=${durationSeconds}`
+                        )
+                    } else {
+                        accountStats.push({
+                            email: accountEmail,
+                            initialPoints: accountInitialPoints,
+                            finalPoints: accountFinalPoints,
+                            collectedPoints: collectedPoints,
+                            duration: parseFloat(durationSeconds),
+                            success: true
+                        })
+
+                        this.logger.info(
+                            'main',
+                            'ACCOUNT-END',
+                            `Completed account: ${accountEmail} | pointsGained=${collectedPoints} | previousBalance=${accountInitialPoints} | currentBalance=${accountFinalPoints} | durationSeconds=${durationSeconds}`,
+                            'green'
+                        )
+                    }
                 } else {
                     // The API only learns an account failed from ACCOUNT-ERROR. Without this
                     // line a failed flow reads as "no outcome recorded" and the rerun chain
@@ -662,20 +711,32 @@ export class MicrosoftRewardsBot {
         return session
     }
 
-    async Main(account: Account): Promise<{ initialPoints: number; collectedPoints: number }> {
+    async Main(account: Account): Promise<AccountRunResult> {
         const accountEmail = account.email
         this.logger.info('main', 'FLOW', `Starting session for ${accountEmail}`)
 
-        // Drop cookies and app credentials from the previous account
-        this.browser.func.resetHttpJars()
         this.accessToken = ''
+        this.cookies = { mobile: [], desktop: [] }
+        this.fingerprintMobile = undefined
+        this.fingerprintDesktop = undefined
+        this.reactSnapshot = null
+        this.reactSnapshots = { mobile: null, desktop: null }
+        this.searchTopicsCache = null
 
         const apiSearch = this.config.experimental.apiSearch
         const apiSearchOnBing = this.config.experimental.apiSearchOnBing
         const fullApi = apiSearch && (apiSearchOnBing || !this.config.activities.searchOnBing)
+        const needsAppActivities =
+            this.config.workers.doDailyCheckIn ||
+            this.config.workers.doAppPromotions ||
+            this.config.workers.doReadToEarn
+        const needsAppAccessToken = this.config.experimental.edgeBrowsing || needsAppActivities
 
         let mobileSession: BrowserSession | null = null
         let desktopSession: BrowserSession | null = null
+        const edgeBrowsingController = new AbortController()
+        let edgeBrowsingTask: Promise<void> | null = null
+        let edgeBrowsingFinished = false
 
         const closeMobileSession = async (): Promise<void> => {
             const session = mobileSession
@@ -709,15 +770,17 @@ export class MicrosoftRewardsBot {
 
                 await this.login.login(this.mainMobilePage, account)
 
-                try {
-                    this.accessToken = await this.login.getAppAccessToken(this.mainMobilePage, accountEmail)
-                } catch (error) {
-                    this.logger.error(
-                        'main',
-                        'FLOW',
-                        `Failed to get mobile access token: ${error instanceof Error ? error.message : String(error)}`
-                    )
-                    this.accessToken = ''
+                if (needsAppAccessToken) {
+                    try {
+                        this.accessToken = await this.login.getAppAccessToken(this.mainMobilePage, accountEmail)
+                    } catch (error) {
+                        this.logger.error(
+                            'main',
+                            'FLOW',
+                            `Failed to get mobile access token: ${error instanceof Error ? error.message : String(error)}`
+                        )
+                        this.accessToken = ''
+                    }
                 }
 
                 await this.browser.func.checkpointActiveSession('LOGIN-CHECKPOINT')
@@ -734,9 +797,63 @@ export class MicrosoftRewardsBot {
                 }
 
                 const data: DashboardData = await this.browser.func.getDashboardData()
+                const hasBotScoreWarning =
+                    Array.isArray(data.dashboard.userWarnings) &&
+                    data.dashboard.userWarnings.some(warning => warning?.name === 'Fraud_UserWarning_BotScore_UX')
+
+                if (hasBotScoreWarning) {
+                    const availablePoints = data.dashboard.userStatus.availablePoints ?? 0
+
+                    if (!this.config.contintueOnBotWarning) {
+                        this.logger.warn(
+                            'main',
+                            'BOT-WARNING',
+                            `Microsoft Rewards reported Fraud_UserWarning_BotScore_UX for ${accountEmail}. ` +
+                                'This account will be skipped for safety. The preferred action is to stop automation for this account and wait a few days. ' +
+                                'To continue anyway (not recommended), set "contintueOnBotWarning": true.'
+                        )
+
+                        return {
+                            initialPoints: availablePoints,
+                            collectedPoints: 0,
+                            skippedForBotWarning: true
+                        }
+                    }
+
+                    this.logger.warn(
+                        'main',
+                        'BOT-WARNING',
+                        `Microsoft Rewards reported Fraud_UserWarning_BotScore_UX for ${accountEmail}, but contintueOnBotWarning=true. ` +
+                            'Continuing as configured is not recommended; waiting a few days is the preferred action.'
+                    )
+                }
+
+                const profileCountry = normalizeCountry(data.dashboard.userProfile.attributes.country)
+
+                if (account.geoLocale === 'auto') {
+                    if (profileCountry) {
+                        saveResolvedRegion(this.config.sessionPath, accountEmail, profileCountry)
+                    } else {
+                        this.logger.warn(
+                            'main',
+                            'GEO-LOCALE',
+                            `Microsoft profile returned an invalid country; retaining ${
+                                this.accountLocale.country ?? 'US fallback'
+                            }`
+                        )
+                    }
+                }
+
+                this.accountLocale = resolveAccountLocale(account, profileCountry ?? this.accountLocale.country)
+                this.userData.langCode = this.accountLocale.language
+                this.userData.geoLocale = this.accountLocale.country ?? 'US'
+                this.http.setDefaultHeaders({
+                    'Accept-Language': this.accountLocale.acceptLanguage
+                })
+
                 let appData: AppDashboardData | null = null
 
-                if (this.accessToken) {
+                if (this.accessToken && needsAppActivities) {
                     try {
                         appData = await this.browser.func.getAppDashboardData()
                     } catch (error) {
@@ -749,29 +866,17 @@ export class MicrosoftRewardsBot {
                     }
                 }
 
-                this.userData.geoLocale =
-                    account.geoLocale === 'auto'
-                        ? data.dashboard.userProfile.attributes.country
-                        : account.geoLocale.toLowerCase()
-                if (this.userData.geoLocale.length > 2) {
-                    this.logger.warn(
-                        'main',
-                        'GEO-LOCALE',
-                        `The provided geoLocale is longer than 2 (${this.userData.geoLocale} | auto=${account.geoLocale === 'auto'}), this is likely invalid and can cause errors!`
-                    )
-                }
-
                 this.userData.initialPoints = data.dashboard.userStatus.availablePoints
                 this.userData.currentPoints = data.dashboard.userStatus.availablePoints
                 this.userData.gainedPoints = 0
                 this.pointsBySource = {}
-                this.workers.clearSkippedTypes()
+                this.activityGaps.clear()
                 const initialPoints = this.userData.initialPoints ?? 0
 
-                const browserEarnable = await this.browser.func.getBrowserEarnablePoints()
+                const browserEarnable = await this.browser.func.getBrowserEarnablePoints(data)
                 let appEarnable: AppEarnablePoints | null = null
 
-                if (this.accessToken) {
+                if (this.accessToken && needsAppActivities) {
                     try {
                         appEarnable = await this.browser.func.getAppEarnablePoints()
                     } catch (error) {
@@ -785,15 +890,14 @@ export class MicrosoftRewardsBot {
                     }
                 }
 
-                const pointsCanCollect = browserEarnable.mobileSearchPoints + (appEarnable?.totalEarnablePoints ?? 0)
                 const appAvailable = Boolean(this.accessToken && appData)
 
                 this.logger.info(
                     'main',
                     'POINTS',
-                    `Earnable today | Mobile: ${pointsCanCollect} | Browser: ${
-                        browserEarnable.mobileSearchPoints
-                    } | App: ${appEarnable?.totalEarnablePoints ?? 0} | ${accountEmail} | locale: ${this.userData.geoLocale}`
+                    `Earnable today | Mobile: ${browserEarnable.mobileSearchPoints} | Browser: ${
+                        browserEarnable.desktopSearchPoints
+                    } | App: ${appEarnable?.totalEarnablePoints ?? 0} | ${accountEmail} | locale: ${this.accountLocale.locale}`
                 )
 
                 const parallel = this.config.searchSettings.parallelSearching
@@ -804,11 +908,28 @@ export class MicrosoftRewardsBot {
                 let desktopPoints = 0
                 let bonusPoints = 0
 
+                if (this.config.experimental.edgeBrowsing) {
+                    edgeBrowsingTask = this.activities
+                        .doEdgeBrowsing(data, edgeBrowsingController.signal)
+                        .catch(error => {
+                            this.logger.error(
+                                this.isMobile,
+                                'EDGE-BROWSING',
+                                `Unexpected background task failure | message=${
+                                    error instanceof Error ? error.message : String(error)
+                                }`
+                            )
+                        })
+                        .finally(() => {
+                            edgeBrowsingFinished = true
+                        })
+                }
+
                 if (fullApi) {
                     if (this.config.ensureStreakProtection) {
                         await this.activities.doEnsureStreakProtection()
                     }
-                    if (this.config.workers.doPunchCards) await this.punchcardManager.runMobile(data)
+                    if (this.config.workers.doPunchCards) await this.activities.doPunchCardsMobile(data)
                     if (this.config.workers.doActivateSearchPerk) await this.activities.doActivateSearchPerk(data)
 
                     const plan = await this.searchManager.getSearchPoints()
@@ -816,22 +937,27 @@ export class MicrosoftRewardsBot {
                     const doDesktopSearch = plan.doDesktop
                     const desktopBrowserNeeded = this.config.workers.doPunchCards || doVisualSearch
 
+                    if (doDesktopSearch && !desktopBrowserNeeded) {
+                        this.cookies.desktop = [...this.cookies.mobile]
+                        this.fingerprintDesktop = await this.browserFactory.generateFingerprint(false)
+                    }
+
                     if (desktopBrowserNeeded) {
                         await executionContext.run({ isMobile: false, account }, async () => {
                             desktopSession = await this.createDesktopSession(account)
-                            await this.punchcardManager.runDesktop()
+                            if (this.config.workers.doPunchCards) await this.activities.doPunchCardsDesktop()
                             if (doVisualSearch) await this.activities.doVisualSearch(data)
-                            if (this.config.workers.doMorePromotions) await this.workers.sweepEarnSnapshotOffers(data)
-                            if (this.config.workers.doMorePromotions) await this.workers.doBingLinkOffers()
+                            if (this.config.workers.doMorePromotions) await this.activities.doEarnSweep(data)
+                            if (this.config.workers.doMorePromotions) await this.activities.doBingLinkOffers()
                         })
                         await closeDesktopSession()
                     }
 
-                    if (this.config.workers.doDailySet) await this.workers.doDailySet(data)
-                    if (this.config.workers.doMorePromotions) await this.workers.doMorePromotions(data)
+                    if (this.config.workers.doDailySet) await this.activities.doDailySet(data)
+                    if (this.config.workers.doMorePromotions) await this.activities.doMorePromotions(data)
                     if (appAvailable && this.config.workers.doDailyCheckIn) await this.activities.doDailyCheckIn()
                     if (appAvailable && this.config.workers.doAppPromotions && appData)
-                        await this.workers.doAppPromotions(appData)
+                        await this.activities.doAppPromotions(appData)
                     if (appAvailable && this.config.workers.doReadToEarn) await this.activities.doReadToEarn()
 
                     if (doMobileSearch) mobilePoints = await this.searchManager.searchMobile(account)
@@ -841,14 +967,14 @@ export class MicrosoftRewardsBot {
                     if (this.config.ensureStreakProtection) {
                         await this.activities.doEnsureStreakProtection()
                     }
-                    if (this.config.workers.doDailySet) await this.workers.doDailySet(data)
+                    if (this.config.workers.doDailySet) await this.activities.doDailySet(data)
                     if (this.config.workers.doActivateSearchPerk) await this.activities.doActivateSearchPerk(data)
-                    if (this.config.workers.doMorePromotions) await this.workers.doMorePromotions(data)
+                    if (this.config.workers.doMorePromotions) await this.activities.doMorePromotions(data)
                     if (appAvailable && this.config.workers.doDailyCheckIn) await this.activities.doDailyCheckIn()
                     if (appAvailable && this.config.workers.doAppPromotions && appData)
-                        await this.workers.doAppPromotions(appData)
+                        await this.activities.doAppPromotions(appData)
                     if (appAvailable && this.config.workers.doReadToEarn) await this.activities.doReadToEarn()
-                    if (this.config.workers.doPunchCards) await this.punchcardManager.runMobile(data)
+                    if (this.config.workers.doPunchCards) await this.activities.doPunchCardsMobile(data)
 
                     const plan = await this.searchManager.getSearchPoints()
                     const doMobileSearch = plan.doMobile
@@ -857,13 +983,18 @@ export class MicrosoftRewardsBot {
                     const desktopBrowserNeeded =
                         this.config.workers.doPunchCards || doVisualSearch || (doDesktopSearch && !apiSearch)
 
+                    if (apiSearch && doDesktopSearch && !desktopBrowserNeeded) {
+                        this.cookies.desktop = [...this.cookies.mobile]
+                        this.fingerprintDesktop = await this.browserFactory.generateFingerprint(false)
+                    }
+
                     if (parallel && !apiSearch && doMobileSearch && doDesktopSearch) {
                         await executionContext.run({ isMobile: false, account }, async () => {
                             desktopSession = await this.createDesktopSession(account)
-                            await this.punchcardManager.runDesktop()
+                            if (this.config.workers.doPunchCards) await this.activities.doPunchCardsDesktop()
                             if (doVisualSearch) await this.activities.doVisualSearch(data)
-                            if (this.config.workers.doMorePromotions) await this.workers.sweepEarnSnapshotOffers(data)
-                            if (this.config.workers.doMorePromotions) await this.workers.doBingLinkOffers()
+                            if (this.config.workers.doMorePromotions) await this.activities.doEarnSweep(data)
+                            if (this.config.workers.doMorePromotions) await this.activities.doBingLinkOffers()
                         })
 
                         const mobileWork = async (): Promise<[number, number]> => {
@@ -896,11 +1027,11 @@ export class MicrosoftRewardsBot {
                             await executionContext.run({ isMobile: false, account }, async () => {
                                 desktopSession = await this.createDesktopSession(account)
 
-                                await this.punchcardManager.runDesktop()
+                                if (this.config.workers.doPunchCards) await this.activities.doPunchCardsDesktop()
                                 if (doVisualSearch) await this.activities.doVisualSearch(data)
                                 if (this.config.workers.doMorePromotions)
-                                    await this.workers.sweepEarnSnapshotOffers(data)
-                                if (this.config.workers.doMorePromotions) await this.workers.doBingLinkOffers()
+                                    await this.activities.doEarnSweep(data)
+                                if (this.config.workers.doMorePromotions) await this.activities.doBingLinkOffers()
                                 if (doDesktopSearch && !apiSearch) {
                                     desktopPoints = await this.searchManager.searchDesktop(account)
                                 }
@@ -922,7 +1053,19 @@ export class MicrosoftRewardsBot {
                     }`
                 )
 
-                if (this.config.workers.doClaimBonusPoints) await this.workers.doClaimBonusPoints()
+                if (this.config.workers.doClaimBonusPoints) await this.activities.doClaimBonusPoints()
+
+                if (edgeBrowsingTask) {
+                    if (!edgeBrowsingFinished) {
+                        this.logger.info(
+                            this.isMobile,
+                            'EDGE-BROWSING',
+                            'Foreground activities finished; waiting for the background Edge browsing activity'
+                        )
+                    }
+                    await edgeBrowsingTask
+                    edgeBrowsingTask = null
+                }
 
                 const finalPoints = await this.browser.func.getCurrentPoints()
                 const collectedPoints = finalPoints - initialPoints
@@ -951,7 +1094,7 @@ export class MicrosoftRewardsBot {
                 }
 
                 try {
-                    this.workers.reportSkippedTypes()
+                    this.reportActivityGaps()
                 } catch (error) {
                     this.logger.debug('main', 'ACTIVITY-GAPS', `Failed to report skipped activity types: ${error}`)
                 }
@@ -962,6 +1105,12 @@ export class MicrosoftRewardsBot {
                 }
             })
         } finally {
+            if (edgeBrowsingTask) {
+                edgeBrowsingController.abort()
+                await edgeBrowsingTask
+                edgeBrowsingTask = null
+            }
+
             if (mobileSession) {
                 try {
                     await closeMobileSession()
@@ -1058,6 +1207,8 @@ async function main(): Promise<void> {
         await rewardsBot.run()
     } catch (error) {
         rewardsBot.logger.error('main', 'MAIN-ERROR', error as Error)
+        await flushAllWebhooks()
+        process.exitCode = 1
     }
 }
 

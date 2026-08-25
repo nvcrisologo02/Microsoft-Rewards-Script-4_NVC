@@ -1,9 +1,9 @@
 import type { BasePromotion } from '../../../interface/DashboardData'
-import { Workers } from '../../Workers'
+import { BaseActivity } from '../BaseActivity'
 import { reportOfferActivity } from './ReportPromotion'
 import type { UrlRewardOptions } from './UrlRewardOptions'
 
-export class UrlReward extends Workers {
+export class UrlReward extends BaseActivity {
     public async doUrlReward(promotion: BasePromotion, options: UrlRewardOptions = {}) {
         await this.runUrlReward(promotion, true, options)
     }
@@ -41,7 +41,7 @@ export class UrlReward extends Workers {
             return
         }
 
-        if (this.bot.config.skipNonPointTasks && this.isNonCrediting(live.points, live.promotionSubtype, live.title)) {
+        if (this.bot.config.skipNonPointTasks && live.points === 0) {
             this.bot.logger.info(
                 this.bot.isMobile,
                 tag,
@@ -61,6 +61,15 @@ export class UrlReward extends Workers {
 
         try {
             const { status, acknowledged, gained: gainedPoints, newBalance } = await reportOfferActivity(this.bot, live, promotion, source)
+
+            if (!acknowledged) {
+                this.bot.logger.warn(
+                    this.bot.isMobile,
+                    tag,
+                    `${tag} request was not acknowledged | offerId=${offerId} | status=${status}`
+                )
+                if (await this.retryAfterRequestFailure(promotion, allowSessionRepair, options)) return
+            }
 
             this.bot.logger.debug(
                 this.bot.isMobile,
@@ -89,36 +98,34 @@ export class UrlReward extends Workers {
                     tag,
                     `${tag} credited no points | offerId=${offerId} | acknowledged=${acknowledged} | expected=${expectedPoints} | pointsGained=0 | currentBalance=${newBalance}`
                 )
-
-                if (allowSessionRepair && !acknowledged && expectedPoints > 0 && this.bot.currentSessionWasRestored) {
-                    const repaired = await this.bot.repairCurrentBrowserSession(`${tag}:${offerId}`)
-                    if (repaired) {
-                        this.bot.logger.info(
-                            this.bot.isMobile,
-                            tag,
-                            `Retrying ${tag} once with the refreshed session | offerId=${offerId}`
-                        )
-                        await this.runUrlReward(promotion, false, options)
-                        return
-                    }
-                }
             }
-
-            await this.bot.utils.wait(this.bot.utils.randomDelay(5000, 10000))
         } catch (error) {
             this.bot.logger.error(
                 this.bot.isMobile,
                 tag,
                 `Error in doUrlReward | offerId=${offerId} | message=${error instanceof Error ? error.message : String(error)}`
             )
+            await this.retryAfterRequestFailure(promotion, allowSessionRepair, options)
         }
     }
 
-    private isNonCrediting(points: number, subtype: string | null, title: string): boolean {
-        if (points > 0) return false
-        const haystack = `${subtype ?? ''} ${title ?? ''}`.toLowerCase()
+    private async retryAfterRequestFailure(
+        promotion: BasePromotion,
+        allowSessionRepair: boolean,
+        options: UrlRewardOptions = {}
+    ): Promise<boolean> {
+        if (!allowSessionRepair) return false
 
-        // Make proper language independant
-        return points === 0 || /free trial|trial|subscription|sign up|sign-up|signup/.test(haystack)
+        const tag = options.tag ?? 'URL-REWARD'
+        const refreshed = await this.bot.refreshCurrentRewardsContext(`${tag}:${promotion.offerId}`)
+        if (!refreshed) return false
+
+        this.bot.logger.info(
+            this.bot.isMobile,
+            tag,
+            `Retrying ${tag} once with refreshed cookies and bootstrap data | offerId=${promotion.offerId}`
+        )
+        await this.runUrlReward(promotion, false, options)
+        return true
     }
 }

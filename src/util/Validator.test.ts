@@ -29,3 +29,15 @@ test('searchSettings.crossAccountQueryDedup defaults to true when absent', () =>
     const config = validateConfig(raw)
     assert.strictEqual(config.searchSettings.crossAccountQueryDedup, true)
 })
+
+test('los defaults del fork sobreviven al merge 4.3.1', () => {
+    const config = validateConfig(loadRawConfig())
+    assert.equal(config.activities.quiz, true)
+    assert.equal(config.activities.linkOffers, true)
+    assert.equal(config.activities.welcomeTour, true)
+    assert.equal(config.searchSettings.crossAccountQueryDedup, true)
+    assert.equal(config.shuffleAccounts, true)
+    assert.equal(config.contintueOnBotWarning, false)
+    assert.equal(config.experimental.edgeBrowsing, false)
+    assert.equal(config.experimental.blockMedia, false)
+})

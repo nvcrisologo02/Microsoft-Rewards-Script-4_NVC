@@ -12,6 +12,18 @@ function resolveConfigPath(projectRoot) {
     return candidates.find(p => fs.existsSync(p)) ?? path.join(projectRoot, 'config.json')
 }
 
+async function loadConfigSync(projectRoot, override) {
+    const modPath = override || path.join(projectRoot, 'dist', 'util', 'ConfigSync.js')
+    if (!override && !fs.existsSync(modPath)) return null
+    try {
+        return await import(pathToFileURL(path.resolve(modPath)).href)
+    } catch (error) {
+        throw new Error(
+            `Could not load ConfigSync module at ${modPath}: ${error instanceof Error ? error.message : String(error)}`
+        )
+    }
+}
+
 async function loadBotValidator(projectRoot, override) {
     const modPath = override || path.join(projectRoot, 'dist', 'util', 'Validator.js')
     if (!override && !fs.existsSync(modPath)) return null
@@ -149,8 +161,12 @@ function structuralValidate(cfg) {
 
     if ('proxy' in cfg) {
         if (!isObject(cfg.proxy)) errors.push('proxy must be an object')
-        else if ('queryEngine' in cfg.proxy && typeof cfg.proxy.queryEngine !== 'boolean') {
-            errors.push('proxy.queryEngine must be a boolean')
+        else {
+            for (const key of ['queryEngine', 'ignoreCertificateErrors']) {
+                if (key in cfg.proxy && typeof cfg.proxy[key] !== 'boolean') {
+                    errors.push(`proxy.${key} must be a boolean`)
+                }
+            }
         }
     }
     if ('consoleLogFilter' in cfg) validateLogFilter(cfg.consoleLogFilter, 'consoleLogFilter', errors)
@@ -210,6 +226,26 @@ export function deepMerge(base, patch) {
         out[k] = v && typeof v === 'object' && !Array.isArray(v) ? deepMerge(out[k], v) : v
     }
     return out
+}
+
+export async function diffConfig(projectRoot, { validatorModule } = {}) {
+    const mod = await loadConfigSync(projectRoot, validatorModule)
+    if (!mod) throw new Error('ConfigSync module not found - run `npm run build`.')
+    const { data: config } = readConfig(projectRoot)
+    const example = mod.readJson(mod.resolveExamplePath(projectRoot))
+    return { addedKeys: mod.diffKeyPaths(config, example) }
+}
+
+export async function syncMissingDefaults(projectRoot, { validatorModule } = {}) {
+    const mod = await loadConfigSync(projectRoot, validatorModule)
+    if (!mod) throw new Error('ConfigSync module not found - run `npm run build`.')
+    const { data: config } = readConfig(projectRoot)
+    const example = mod.readJson(mod.resolveExamplePath(projectRoot))
+    const { merged, addedKeys } = mod.mergeMissingDefaults(config, example)
+    if (addedKeys.length > 0) {
+        writeConfigAtomic(projectRoot, merged)
+    }
+    return { addedKeys, patched: addedKeys.length > 0 }
 }
 
 export function readConfig(projectRoot) {

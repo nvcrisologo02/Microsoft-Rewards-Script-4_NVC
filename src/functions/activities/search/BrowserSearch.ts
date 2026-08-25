@@ -2,8 +2,9 @@ import type { Page } from 'patchright'
 
 import { URLs } from '../../../constants/urls'
 import { SearchQueryQueue } from '../../SearchQueryQueue'
-import { Workers } from '../../Workers'
-import { BonusTracker } from '../SearchBonus'
+import { BaseActivity } from '../BaseActivity'
+import { BonusTracker } from './BonusTracker'
+import { SearchProgress } from './SearchProgress'
 import type { SearchTracker } from '../../../interface/Search'
 import type { MissingSearchPoints } from '../../../interface/Points'
 import type { MicrosoftRewardsBot } from '../../../index'
@@ -23,7 +24,7 @@ interface SessionStats {
     stagnant: number
 }
 
-export class Search extends Workers {
+export class Search extends BaseActivity {
     private searchCount = 0
 
     public async doSearch(page: Page, isMobile: boolean): Promise<number> {
@@ -59,7 +60,6 @@ export class Search extends Workers {
 
         const stats = await this.runSearchSession(page, isMobile, tracker)
 
-        // No active offer (or the feature is off): prepare() already logged why
         if (!tracker.started) return 0
 
         const done = tracker.done() && !tracker.offerLost
@@ -101,6 +101,7 @@ export class Search extends Workers {
                 `Query queue ready | mainTopics=${topicCount} | clusterSearch=${this.bot.config.searchSettings.clusterSearch}`
             )
 
+            await this.bot.browser.func.synchronizeActiveBrowserCookies('SEARCH-COOKIE-SEED', true)
             await page.goto(URLs.bing.origin)
             await page.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => {})
             await this.bot.browser.utils.tryDismissAllMessages(page)
@@ -112,10 +113,12 @@ export class Search extends Workers {
                     break
                 }
 
+                await this.bot.browser.func.synchronizeActiveBrowserCookies('SEARCH-COOKIE-SEED', true)
                 const succeeded = await this.bingSearch(page, query, isMobile)
                 stats.performed++
                 if (succeeded) queryQueue.markSucceeded(query)
 
+                await this.bot.browser.func.synchronizeActiveBrowserCookies('SEARCH-COOKIE-CAPTURE')
                 const gained = await tracker.measure()
                 if (gained > 0) {
                     stats.stagnant = 0
@@ -194,6 +197,7 @@ export class Search extends Workers {
                     'SEARCH-BING',
                     `Search attempt ${attempt}/${MAX_QUERY_ATTEMPTS} failed | query="${query}" | ${error instanceof Error ? error.message : String(error)}`
                 )
+                if (attempt === MAX_QUERY_ATTEMPTS) throw error
                 await this.bot.utils.wait(2000)
             }
         }
@@ -203,10 +207,10 @@ export class Search extends Workers {
 
     private async randomScroll(page: Page, isMobile: boolean) {
         try {
-            const viewportHeight = await page.evaluate(() => window.innerHeight)
-            const totalHeight = await page.evaluate(() => document.body.scrollHeight)
-            const scrollPos = Math.floor(Math.random() * Math.max(1, totalHeight - viewportHeight))
-            await page.evaluate(pos => window.scrollTo({ left: 0, top: pos, behavior: 'auto' }), scrollPos)
+            await page.evaluate(() => {
+                const maxScroll = Math.max(1, document.body.scrollHeight - window.innerHeight)
+                window.scrollTo({ left: 0, top: Math.floor(Math.random() * maxScroll), behavior: 'auto' })
+            })
         } catch (error) {
             this.bot.logger.error(
                 isMobile,
@@ -245,19 +249,18 @@ class PointsTracker implements SearchTracker {
 
     private missing: MissingSearchPoints = { mobilePoints: 0, desktopPoints: 0, edgePoints: 0, totalPoints: 0 }
     private readonly runOnZeroPoints: boolean
+    private readonly searchProgress: SearchProgress
 
     constructor(
         private bot: MicrosoftRewardsBot,
         private isMobile: boolean
     ) {
         this.runOnZeroPoints = this.bot.config.searchSettings.runOnZeroPoints ?? false
+        this.searchProgress = new SearchProgress(this.bot)
     }
 
     async prepare(): Promise<boolean> {
-        this.missing = this.bot.browser.func.missingSearchPoints(
-            await this.bot.browser.func.getSearchPoints(),
-            this.isMobile
-        )
+        this.missing = await this.searchProgress.getMissing(this.isMobile)
         this.bot.logger.info(
             this.isMobile,
             this.context,
@@ -283,10 +286,7 @@ class PointsTracker implements SearchTracker {
     }
 
     async measure(): Promise<number> {
-        const updated = this.bot.browser.func.missingSearchPoints(
-            await this.bot.browser.func.getSearchPoints(),
-            this.isMobile
-        )
+        const updated = await this.searchProgress.getMissing(this.isMobile)
         const gained = Math.max(0, this.missing.totalPoints - updated.totalPoints)
         this.missing = updated
 

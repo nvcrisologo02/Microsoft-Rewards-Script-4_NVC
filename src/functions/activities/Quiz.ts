@@ -1,7 +1,7 @@
 import type { Page } from 'patchright'
 
 import { URLs } from '../../constants/urls'
-import { Workers } from '../Workers'
+import { BaseActivity } from './BaseActivity'
 import { reportOfferActivity } from './api/ReportPromotion'
 import type { BasePromotion } from '../../interface/DashboardData'
 
@@ -16,7 +16,7 @@ const SKIP_PUZZLE_SELECTORS = [
 ]
 const ANSWER_OPTION_SELECTOR = '[id^="rqAnswerOption"], #btoption0, #btoption1, .btOptionCard'
 
-export class Quiz extends Workers {
+export class Quiz extends BaseActivity {
     public async doQuiz(promotion: BasePromotion, page: Page): Promise<void> {
         await this.runQuiz(promotion, page, true)
     }
@@ -96,8 +96,8 @@ export class Quiz extends Workers {
                 }
             }
 
-            if (allowSessionRepair && !outcome.acknowledged && live.points > 0 && this.bot.currentSessionWasRestored) {
-                const repaired = await this.bot.repairCurrentBrowserSession(`QUIZ:${offerId}`)
+            if (allowSessionRepair && !outcome.acknowledged && live.points > 0) {
+                const repaired = await this.bot.refreshCurrentRewardsContext(`QUIZ:${offerId}`)
                 if (repaired) {
                     this.bot.logger.info(
                         this.bot.isMobile,

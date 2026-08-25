@@ -1,9 +1,8 @@
 import type { QuestChild } from '../../../browser/ReactFunc'
-import { Workers } from '../../Workers'
+import { BaseActivity } from '../BaseActivity'
 import { URLs } from '../../../constants/urls'
 
-// This is still very much WIP!
-export class ClaimReward extends Workers {
+export class ClaimReward extends BaseActivity {
     public async claimReward(child: QuestChild, parentId: string) {
         const offerId = child.offerId
 
@@ -81,8 +80,6 @@ export class ClaimReward extends Workers {
                     `Claim not acknowledged by server | offerId=${offerId} | status=${status}`
                 )
             }
-
-            await this.bot.utils.wait(this.bot.utils.randomDelay(5000, 10000))
         } catch (error) {
             this.bot.logger.error(
                 this.bot.isMobile,

@@ -1,14 +1,3 @@
-/**
- * Triggers a run via the local API server and waits for it to finish.
- *
- * Called by scripts/docker/run_daily.sh when API_MODE=true so that cron
- * delegates to the API server rather than running npm start directly.  The
- * API server has full visibility over every run, scheduled or
- * manually triggered, and the dashboard can stream logs, stop a run, or
- * inspect history regardless of how it was started.
- *
- */
-
 import http from 'node:http'
 
 const configuredPort = process.env.API_PORT === undefined ? 3010 : Number(process.env.API_PORT)
@@ -95,8 +84,6 @@ if (!ready) {
 const { status, body } = await request('POST', '/start', {})
 
 if (status === 409) {
-    // A run is already in progress - the dashboard or a previous cron invocation
-    // beat us to it.  Exit cleanly so the lockfile is released.
     console.log('[trigger] A run is already in progress (409 Conflict). Skipping.')
     process.exit(0)
 }

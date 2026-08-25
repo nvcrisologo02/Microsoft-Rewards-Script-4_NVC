@@ -2,7 +2,7 @@ import type { Page } from 'patchright'
 
 import type { BasePromotion } from '../../../interface/DashboardData'
 import { URLs } from '../../../constants/urls'
-import { Workers } from '../../Workers'
+import { BaseActivity } from '../BaseActivity'
 import { UrlReward } from '../api/UrlReward'
 import { welcomeTourOptions } from '../api/UrlRewardOptions'
 
@@ -40,7 +40,7 @@ const TOUR_MARKERS = [
     '[data-bi-name*="tour" i]'
 ]
 
-export class WelcomeTour extends Workers {
+export class WelcomeTour extends BaseActivity {
     public async doWelcomeTour(promotion: BasePromotion, page: Page): Promise<void> {
         const { tag, source } = welcomeTourOptions()
         const offerId = promotion.offerId

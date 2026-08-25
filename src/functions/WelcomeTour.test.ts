@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { welcomeTourOptions } from './activities/api/UrlRewardOptions'
-import { resolveTourDestination } from './activities/browser/WelcomeTour'
+import { resolveTourDestination } from './activities/rewards/WelcomeTour'
 
 test('el welcometour se atribuye a su propio origen', () => {
     assert.deepEqual(welcomeTourOptions(), { source: 'welcomeTour', tag: 'WELCOME-TOUR' })
