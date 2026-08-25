@@ -73,6 +73,18 @@ test('limit and offset paginate newest-first', () => {
     }
 })
 
+test('limit: Infinity devuelve el historial completo (lo usa /accounts para el acumulado)', () => {
+    const root = makeRoot()
+    try {
+        for (let i = 1; i <= 5; i++) appendRun(root, record(`2026-07-0${i}T07:00:00.000Z`, i * 10))
+        const { runs, total } = readRuns(root, { limit: Infinity })
+        assert.equal(total, 5)
+        assert.equal(runs.length, 5)
+    } finally {
+        fs.rmSync(root, { recursive: true, force: true })
+    }
+})
+
 test('missing file reads empty', () => {
     const root = makeRoot()
     try {

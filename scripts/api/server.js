@@ -457,9 +457,12 @@ const requestHandler = async (req, res) => {
 
         // account overview (memory + persisted history, so stats survive restarts)
         if (method === 'GET' && pathname === '/accounts') {
+            // Unbounded on purpose: totalCollected is a lifetime accumulator, and a
+            // window would silently drop the oldest runs from it. readRuns already
+            // reads the whole NDJSON either way - the limit only slices.
             const runs = combineRuns(
                 pm.getHistory().map(entry => normalizeRunRecord(toHistoryRecord(entry))),
-                readRuns(projectRoot, { limit: 100 }).runs
+                readRuns(projectRoot, { limit: Infinity }).runs
             )
             const accounts = mergeAccountStats(loadAccounts(), runs)
             return sendJson(res, 200, { accounts, count: accounts.length })
