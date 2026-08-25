@@ -54,4 +54,6 @@ Las pruebas de `scripts/api/**` ya no están huérfanas: `npm test` = `test:unit
 
 ### Deployment
 
-Runs 24/7 in Docker on an Oracle VM. Deploy flow: `git archive main` → `scp` → `tar -xzf --exclude=compose.yaml` in `~/rewards` → `docker compose build && up -d`. The VM's `compose.yaml`, `.env` and `config/config.json` are machine-local and preserved — a changed default in `config.example.json` does **not** reach the VM (the entrypoint only warns about missing keys), so update the VM config or set the matching `CONFIG_*` variable.
+Runs 24/7 in Docker on an Oracle VM. Deploy flow: `git archive main` → `scp` → `tar -xzf --exclude=compose.yaml` in `~/rewards` → `docker compose build && up -d`. The VM's `compose.yaml`, `.env` and `config/config.json` are machine-local and preserved. Since 4.3.1 the entrypoint runs ConfigSync (`CONFIG_AUTO_SYNC: 'true'` is set in the VM compose), so new `config.example.json` keys reach the VM config automatically.
+
+**Tar extraction does not delete removed files.** When a release deletes/renames source files, stale copies stay in `~/rewards/src` and break the in-image `npm run build` (tsc compiles everything under `src/`). Before `docker compose build`, remove them: `git diff --name-only --diff-filter=D --no-renames <deployed>..<new> ` gives the exact list. A failed build is harmless — `up -d` just restarts the previous image.
