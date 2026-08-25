@@ -208,7 +208,8 @@ Rewards exposes the same offers through several different surfaces, and each one
 | `urlreward`                     | Reported through the server action              | `activities.urlReward`    |
 | `urlreward` named ExploreOnBing | Bing searches for the offer's terms             | `activities.searchOnBing` |
 | `quiz`                          | See [Quizzes and puzzles](#quizzes-and-puzzles) | `activities.quiz`         |
-| anything else                   | Skipped with a warning naming the type          | -                         |
+| `welcometour`                   | See [Welcome tour](#welcome-tour)               | `activities.welcomeTour`  |
+| anything else                   | Skipped with a warning naming the type (summarised per run under `ACTIVITY-GAPS`) | - |
 
 ### Quizzes and puzzles
 
