@@ -82,6 +82,7 @@ function ensureAccount(state, email) {
             edgeBrowsing: null, // background Edge activity progress and ETA
             durationSeconds: null,
             success: null,
+            skipReason: null,
             error: null,
             live: {
                 balance: null, // latest known available-points balance
@@ -107,6 +108,7 @@ const RE = {
         /^Completed account: (\S+) \| pointsGained=(-?\d+) \| previousBalance=(\d+) \| currentBalance=(\d+) \| durationSeconds=([\d.]+)/,
     runEnd: /^Completed all accounts \| accountsProcessed=(\d+) \| pointsGained=(-?\d+) \| previousBalance=(\d+) \| currentBalance=(\d+) \| runtimeMinutes=([\d.]+)/,
     accountError: /^(\S+@\S+): ([\s\S]+)$/,
+    accountSkip: /^Skipped account: (\S+) \| reason=(\S+) \| durationSeconds=([\d.]+)/,
     flowFailed: /flow failed for (\S+@\S+):/i,
     accountDelay: /^Waiting ([\d.]+) seconds before starting the next account(?: \((\S+@\S+)\))?$/,
 
@@ -447,6 +449,21 @@ export function applyLogToRunState(state, entry) {
                     }
                 }
                 return 'streak-protection'
+            }
+            break
+
+        case 'ACCOUNT-SKIP':
+            // A bot-score skip is terminal for the day: retrying it from the rerun
+            // chain would hammer an account Microsoft already flagged.
+            if ((m = msg.match(RE.accountSkip))) {
+                const acc = ensureAccount(state, m[1])
+                if (acc) {
+                    acc.success = false
+                    acc.skipReason = m[2] === 'Fraud_UserWarning_BotScore_UX' ? 'bot-warning' : 'skipped'
+                    acc.durationSeconds = Number(m[3])
+                    acc.error = `Skipped: ${m[2]}`
+                }
+                return 'account-skip'
             }
             break
 

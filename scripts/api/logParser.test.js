@@ -361,3 +361,31 @@ test('marks Edge browsing partial when the local maximum ends before Microsoft r
     assert.equal(finished.reportsCompleted, 6)
     assert.equal(finished.reportsTotal, 6)
 })
+
+test('ACCOUNT-SKIP por bot-warning marca success=false y skipReason', () => {
+    const state = createRunState()
+
+    apply(
+        state,
+        line('pepelu', 'ACCOUNT-START', 'Starting account: a@b.com | geoLocale: ES | locale: es-ES'),
+        '2026-08-25T07:00:01.000Z'
+    )
+    apply(
+        state,
+        line(
+            'pepelu',
+            'ACCOUNT-SKIP',
+            'Skipped account: a@b.com | reason=Fraud_UserWarning_BotScore_UX | durationSeconds=42.1',
+            'WARN'
+        ),
+        '2026-08-25T07:00:43.000Z'
+    )
+
+    assert.equal(state.accounts['a@b.com'].success, false)
+    assert.equal(state.accounts['a@b.com'].skipReason, 'bot-warning')
+
+    const summary = summarizeRunState(state)
+    const acc = summary.accounts.find(a => a.email === 'a@b.com')
+    assert.equal(acc.success, false)
+    assert.equal(acc.skipReason, 'bot-warning')
+})

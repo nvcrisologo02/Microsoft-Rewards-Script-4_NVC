@@ -40,6 +40,8 @@ export function decideNextPass({
         ...new Set(
             runAccounts
                 .filter(account => {
+                    // A bot-score skip is deliberate: retrying would hammer a flagged account.
+                    if (account?.skipReason === 'bot-warning') return false
                     const gained = account?.collectedPoints ?? account?.live?.gained ?? 0
                     const interrupted = !runFinished && account?.success == null
                     return gained > 0 || account?.success === false || interrupted

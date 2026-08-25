@@ -366,3 +366,15 @@ test('noteExternalStart estrena cadena', () => {
     assert.equal(controller.getState().chainId, null)
     assert.equal(controller.getState().pass, 1)
 })
+
+test('una cuenta saltada por bot-warning no entra en la repesca', () => {
+    const decision = decideNextPass({
+        runAccounts: [{ email: 'a@b.com', success: false, skipReason: 'bot-warning', collectedPoints: 0 }],
+        knownAccounts: [{ index: 1, email: 'a@b.com' }],
+        autoRerun: { enabled: true, maxPasses: 3, delayMinutes: 5 },
+        pass: 1,
+        runFinished: true
+    })
+    assert.equal(decision.shouldRerun, false)
+    assert.equal(decision.reason, 'nothing-pending')
+})
