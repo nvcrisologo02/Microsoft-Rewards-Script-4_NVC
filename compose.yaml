@@ -22,6 +22,17 @@ services:
             CRON_SCHEDULE: '0 7 * * *' # use crontab.guru to customize your schedule
             RUN_ON_START: 'true' # run script immediately on container start
             SKIP_RANDOM_SLEEP: 'false'
+            # Optional per-day-type gate (fork). CRON_SCHEDULE fires at every hour
+            # listed in it; these two then decide which of those hours actually run,
+            # so weekdays and weekends can differ. Each accepts a comma-separated
+            # list, which is how you get more than one pass per day - recommended,
+            # because offers such as WW_Bing_MonthlyFeaturedTopic_* are published to
+            # /earn hours after a 07h run and a single early pass misses them.
+            #   CRON_SCHEDULE: '0 7,10,18,20 * * *'
+            #   RUN_WEEKDAY_HOUR: '07,18'
+            #   RUN_WEEKEND_HOUR: '10,20'
+            #RUN_WEEKDAY_HOUR: '07'
+            #RUN_WEEKEND_HOUR: '10'
             #MIN_SLEEP_MINUTES: "5"
             #MAX_SLEEP_MINUTES: "50"
             #STUCK_PROCESS_TIMEOUT_HOURS: "8"

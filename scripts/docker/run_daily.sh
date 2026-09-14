@@ -20,14 +20,34 @@ cd /usr/src/microsoft-rewards-script
 
 # ── Optional per-day-type scheduling ──────────────────────────────────────────
 # When invoked by cron (SCHEDULED_TRIGGER=1) and RUN_WEEKDAY_HOUR / RUN_WEEKEND_HOUR
-# are set, only proceed at the hour matching the current day type. This lets a
+# are set, only proceed at an hour matching the current day type. This lets a
 # single CRON_SCHEDULE such as "0 7,10 * * *" run at 07h on weekdays and 10h at
 # weekends. Manual / RUN_ON_START invocations (no SCHEDULED_TRIGGER) are unaffected.
+#
+# Both variables accept a comma-separated list ("07" or "07,18"), so a day can
+# have more than one pass. That matters: offers like WW_Bing_MonthlyFeaturedTopic_*
+# and WW_Rewards_locked_level2_* are published to /earn well after the morning
+# run, and a single early pass leaves them unclaimed for the rest of the day.
+hour_is_wanted() {
+    local now="$1" list="$2" want
+    local IFS=','
+    for want in $list; do
+        want="${want//[[:space:]]/}"
+        # Ignore blanks and junk instead of letting arithmetic blow up.
+        [[ "$want" =~ ^[0-9]{1,2}$ ]] || continue
+        # Compare numerically so "7" and "07" both match date's zero-padded %H.
+        if [ "$((10#$now))" -eq "$((10#$want))" ]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
 if [ "${SCHEDULED_TRIGGER:-}" = "1" ]; then
     _dow=$(date +%u)   # 1=Mon … 6=Sat 7=Sun
     _hour=$(date +%H)
     if [ "$_dow" -ge 6 ]; then _want="${RUN_WEEKEND_HOUR:-}"; else _want="${RUN_WEEKDAY_HOUR:-}"; fi
-    if [ -n "${_want}" ] && [ "${_hour}" != "${_want}" ]; then
+    if [ -n "${_want}" ] && ! hour_is_wanted "$_hour" "$_want"; then
         echo "[$(date)] [run_daily.sh] Skipping cron trigger at ${_hour}h — this day runs at ${_want}h."
         exit 0
     fi
