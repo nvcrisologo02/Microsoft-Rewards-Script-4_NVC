@@ -1,6 +1,6 @@
 {
     "name": "microsoft-rewards-script",
-    "version": "4.3.1",
+    "version": "4.3.2",
     "description": "Automatically do tasks for Microsoft Rewards but in TS!",
     "author": "Netsky",
     "license": "GPL-3.0-or-later",
@@ -27,6 +27,7 @@
     "test:api": "node --test \"scripts/api/**/*.test.js\"",
     "test": "npm run test:unit && npm run test:api",
         "clear-sessions": "node ./scripts/main/clearSessions.js",
+        "manual-login": "node ./scripts/main/manualLogin.js",
         "open-session": "node ./scripts/main/browserSession.js -email"
     },
     "keywords": [
