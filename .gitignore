@@ -19,3 +19,4 @@ config.json.bak
 graphify-out/
 .claude/
 *.code-workspace
+CLAUDE.local.md
