@@ -5,6 +5,9 @@ import { URLs } from '../../../constants/urls'
 
 import type { BasePromotion } from '../../../interface/DashboardData'
 
+// Some Bing variants render both a hidden input and a textarea with id="sb_form_q"
+const SEARCH_BOX = '#sb_form_q:visible'
+
 export class SearchOnBing extends BaseActivity {
     private gainedPoints = 0
     private success = false
@@ -147,7 +150,7 @@ export class SearchOnBing extends BaseActivity {
     }
 
     private async ensureSearchReady(page: Page) {
-        const searchBox = page.locator('#sb_form_q')
+        const searchBox = page.locator(SEARCH_BOX).first()
         if (await searchBox.isVisible().catch(() => false)) return
 
         await page.goto(URLs.bing.origin)
@@ -158,12 +161,11 @@ export class SearchOnBing extends BaseActivity {
     private async typeSearch(page: Page, query: string) {
         await this.ensureSearchReady(page)
 
-        const selector = '#sb_form_q'
-        const searchBox = page.locator(selector)
+        const searchBox = page.locator(SEARCH_BOX).first()
         await searchBox.waitFor({ state: 'visible', timeout: 15000 })
 
         await this.bot.utils.wait(500)
-        await this.bot.browser.utils.ghostClick(page, selector, { clickCount: 3 })
+        await this.bot.browser.utils.ghostClick(page, SEARCH_BOX, { clickCount: 3 })
         await searchBox.fill('')
 
         await page.keyboard.type(query, { delay: this.bot.utils.randomDelay(45, 90) })

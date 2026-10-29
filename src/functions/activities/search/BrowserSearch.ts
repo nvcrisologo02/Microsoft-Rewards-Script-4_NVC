@@ -15,7 +15,8 @@ const MAX_QUERY_ATTEMPTS = 5
 const POINTS_MAX_SEARCHES = 100
 const POINTS_STAGNANT_LIMIT = 10
 
-const SEARCH_BOX = '#sb_form_q'
+// Some Bing variants render both a hidden input and a textarea with id="sb_form_q"
+const SEARCH_BOX = '#sb_form_q:visible'
 const RESULT_LINK = '#b_results .b_algo h2'
 
 interface SessionStats {
@@ -160,7 +161,7 @@ export class Search extends BaseActivity {
 
         for (let attempt = 1; attempt <= MAX_QUERY_ATTEMPTS; attempt++) {
             try {
-                const searchBox = page.locator(SEARCH_BOX)
+                const searchBox = page.locator(SEARCH_BOX).first()
 
                 await page.evaluate(() => window.scrollTo({ left: 0, top: 0, behavior: 'auto' }))
                 await page.keyboard.press('Home')

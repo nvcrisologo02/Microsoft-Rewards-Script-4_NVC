@@ -701,46 +701,10 @@ export default class ReactFunc {
 
     public snapshotQuestList(...htmls: string[]): ParentQuest[] {
         try {
-            const combined = htmls.map(h => this.concatFlightChunks(h)).join('')
-
-            const anchors: { id: string; at: number }[] = []
-            for (const match of combined.matchAll(/\/earn\/quest\/([A-Za-z0-9_]+)/g)) {
-                anchors.push({ id: match[1] as string, at: match.index ?? 0 })
-            }
-            for (const match of combined.matchAll(/"id":"quest_([A-Za-z0-9_]+)"/g)) {
-                anchors.push({ id: match[1] as string, at: match.index ?? 0 })
-            }
-            for (const match of combined.matchAll(/[A-Za-z0-9_]*pcparent[A-Za-z0-9_]*/gi)) {
-                anchors.push({ id: match[0] as string, at: match.index ?? 0 })
-            }
-            anchors.sort((a, b) => a.at - b.at)
-
+            // Flight chunk ids restart on every page, so each page is parsed against its own chunk map
             const byId = new Map<string, ParentQuest>()
-            for (let k = 0; k < anchors.length; k++) {
-                const { id, at } = anchors[k]!
-                if (!this.isParentQuestId(id)) continue
-
-                const next = anchors[k + 1]?.at ?? combined.length
-                const region = combined.slice(at, Math.min(next, at + 3000))
-
-                const title =
-                    region.match(/"alt":"((?:[^"\\]|\\.)*)"/)?.[1] ??
-                    region.match(/"title":"((?:[^"\\]|\\.)*)"/)?.[1] ??
-                    ''
-
-                const pointsMatch = region.match(/\["\+","([\d,]+)"\]/)
-                const points = pointsMatch ? Number(pointsMatch[1]!.replace(/,/g, '')) : 0
-                const taskM = region.match(/(\d+)\s*\/\s*(\d+)\s*tasks/)
-                const complete = !!taskM && Number(taskM[1]) >= Number(taskM[2]!) && Number(taskM[2]) > 0
-
-                // First wins for title/points
-                const prev = byId.get(id)
-                byId.set(id, {
-                    offerId: id,
-                    title: prev?.title || title,
-                    pointProgressMax: prev?.pointProgressMax || points,
-                    complete: prev?.complete || complete
-                })
+            for (const html of htmls) {
+                this.collectParentQuests(this.concatFlightChunks(html), byId)
             }
 
             const out = [...byId.values()]
@@ -777,6 +741,99 @@ export default class ReactFunc {
         const id = offerId.toLowerCase()
         if (id.includes('pcchild')) return false
         return id.includes('pcparent') || id.includes('punchcard')
+    }
+
+    private collectParentQuests(combined: string, byId: Map<string, ParentQuest>): void {
+        const anchors: { id: string; at: number }[] = []
+        for (const match of combined.matchAll(/\/earn\/quest\/([A-Za-z0-9_]+)/g)) {
+            anchors.push({ id: match[1] as string, at: match.index ?? 0 })
+        }
+        for (const match of combined.matchAll(/"id":"quest_([A-Za-z0-9_]+)"/g)) {
+            anchors.push({ id: match[1] as string, at: match.index ?? 0 })
+        }
+        for (const match of combined.matchAll(/[A-Za-z0-9_]*pcparent[A-Za-z0-9_]*/gi)) {
+            anchors.push({ id: match[0] as string, at: match.index ?? 0 })
+        }
+        anchors.sort((a, b) => a.at - b.at)
+
+        const chunkMap = this.buildFlightChunkMap(combined)
+
+        for (let k = 0; k < anchors.length; k++) {
+            const { id, at } = anchors[k]!
+            if (!this.isParentQuestId(id)) continue
+
+            // Sub-anchors of the same quest (href + id + offer id) do not end its region
+            let next = combined.length
+            for (let j = k + 1; j < anchors.length; j++) {
+                if (anchors[j]!.id !== id && this.isParentQuestId(anchors[j]!.id)) {
+                    next = anchors[j]!.at
+                    break
+                }
+            }
+            const region = this.expandFlightRefs(combined.slice(at, Math.min(next, at + 4000)), chunkMap)
+
+            const title =
+                region.match(/"alt":"((?:[^"\\]|\\.)*)"/)?.[1] ??
+                region.match(/"text-globalBody2Strong"[^{}]*?"children":"((?:[^"\\]|\\.)*)"/)?.[1] ??
+                region.match(/"title":"((?:[^"\\]|\\.)*)"/)?.[1] ??
+                ''
+
+            // Points badge renders as ["+","150"] or ["","150"]
+            const pointsMatch = region.match(/\["\+?","([\d,]+)"\]/)
+            const points = pointsMatch ? Number(pointsMatch[1]!.replace(/,/g, '')) : 0
+            // "1/5 tasks", or a localized "1 von 8" / "1 of 8" / "1 de 8" / "1 sur 8". Small counts only,
+            // and never part of a longer d/d/d run, so dates such as 29/10/2026 are not read as progress
+            const taskM =
+                region.match(/(\d+)\s*\/\s*(\d+)\s*tasks/) ??
+                region.match(/(?<![\d/.:-])(\d{1,2})\s*(?:\/|\b(?:von|of|de|sur)\b)\s*(\d{1,2})(?![\d/.:-])/i)
+            const complete = !!taskM && Number(taskM[1]) >= Number(taskM[2]!) && Number(taskM[2]) > 0
+
+            const prev = byId.get(id)
+            byId.set(id, {
+                offerId: id,
+                title: prev?.title || title,
+                pointProgressMax: Math.max(prev?.pointProgressMax ?? 0, points),
+                complete: !!prev?.complete || complete
+            })
+        }
+    }
+
+    // RSC rows look like `<hexId>:<payload>\n`; cards often point at them as "$L<hexId>"
+    private buildFlightChunkMap(combined: string): Map<string, string> {
+        const map = new Map<string, string>()
+        const rows = [...combined.matchAll(/(?:^|\n)([0-9a-fA-F]+):/g)]
+
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i]!
+            const start = (row.index ?? 0) + row[0].length
+            const end = rows[i + 1]?.index ?? combined.length
+            map.set(row[1]!, combined.slice(start, end))
+        }
+
+        return map
+    }
+
+    // Appends the referenced chunks (and the ones they reference, two levels deep) to the card region
+    private expandFlightRefs(region: string, chunkMap: Map<string, string>): string {
+        const seen = new Set<string>()
+        let frontier = region
+        let out = region
+
+        for (let depth = 0; depth < 2; depth++) {
+            let added = ''
+            for (const ref of frontier.matchAll(/\$L([0-9a-fA-F]+)/g)) {
+                const refId = ref[1]!
+                if (seen.has(refId)) continue
+                seen.add(refId)
+                const chunk = chunkMap.get(refId)
+                if (chunk) added += '\n' + chunk
+            }
+            if (!added) break
+            out += added
+            frontier = added
+        }
+
+        return out
     }
 
     // Utils
