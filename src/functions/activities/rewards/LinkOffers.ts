@@ -3,6 +3,7 @@ import type { Page } from 'patchright'
 import { URLs } from '../../../constants/urls'
 import { BaseActivity } from '../BaseActivity'
 import { SearchQueryLedger } from '../../SearchQueryLedger'
+import { readLinkCardStatuses, splitLinkCardsByStatus, type LinkCardStatus } from './CardStatus'
 
 const MAX_LINK_OFFERS = 6
 
@@ -79,7 +80,15 @@ export class LinkOffers extends BaseActivity {
                 }
             }
 
-            const collected = await this.collectLinkOfferUrls(page)
+            const { urls: collected, statusCards } = await this.collectLinkOfferUrls(page)
+            if (statusCards > 0 && !collected.length) {
+                this.bot.logger.info(
+                    this.bot.isMobile,
+                    'LINK-OFFERS',
+                    'All link offers on /earn are complete or locked, skipping'
+                )
+                return
+            }
             for (const url of collected) visitedLedger.record(this.linkOfferDiscoveryKey(url))
             const urls = collected.filter(url => !visitedToday.has(linkOfferVisitKey(accountEmail, url)))
 
@@ -144,6 +153,8 @@ export class LinkOffers extends BaseActivity {
             // Bing daily offers credit asynchronously - settle, then report the batch outcome
             await this.bot.utils.wait(this.bot.utils.randomDelay(20000, 30000))
             const settledBalance = await this.bot.browser.func.getCurrentPoints()
+            await this.logCardStatusAfter(page, urls)
+            await page.goto(URLs.bing.origin).catch(() => {})
             const batchGained = settledBalance - startBalance
             if (batchGained > 0) {
                 // Keep the balance in sync even if the settle read came back lower than the
@@ -172,35 +183,28 @@ export class LinkOffers extends BaseActivity {
         }
     }
 
-    private async collectLinkOfferUrls(page: Page): Promise<string[]> {
-        const html = await this.bot.browser.func.getRewardsPageHtml(URLs.rewards.earn, '/earn')
-        let urls = filterLinkOfferUrls(
-            (html ?? '').replace(/&amp;/g, '&').replace(/\\u0026/gi, '&').match(LINK_OFFER_PATTERN) ?? []
-        )
-        if (urls.length) return urls
-
-        // Section only exists in the hydrated DOM, below the fold and lazily rendered -
-        // render /earn, scroll through the page to trigger it, then scrape hrefs
+    // The hydrated DOM is the only source that carries card status, so it goes first; the raw
+    // HTML regex stays as a status-less fallback for when the section does not render
+    private async collectLinkOfferUrls(page: Page): Promise<{ urls: string[]; statusCards: number }> {
         try {
-            await page.goto(URLs.rewards.earn, { waitUntil: 'domcontentloaded', timeout: 30000 })
-            await this.bot.utils.wait(3000)
-
-            for (let step = 0; step < 8; step++) {
-                await page.mouse.wheel(0, 1200).catch(() => {})
-                await page.evaluate(() => window.scrollBy(0, window.innerHeight)).catch(() => {})
-                await this.bot.utils.wait(800)
-                const found = await page
-                    .locator('a[href*="PROGRAMNAME="]')
-                    .count()
-                    .catch(() => 0)
-                if (found > 0) break
+            const cards = await this.renderEarnCards(page)
+            if (cards.length) {
+                const { pendingUrls, skipped } = splitLinkCardsByStatus(cards)
+                const urls = filterLinkOfferUrls(pendingUrls)
+                this.bot.logger.info(
+                    this.bot.isMobile,
+                    'LINK-OFFERS',
+                    `Card status | total=${cards.length} | complete=${cards.filter(card => card.complete).length} | locked=${cards.filter(card => card.locked).length} | pending=${urls.length}`
+                )
+                for (const card of skipped) {
+                    this.bot.logger.info(
+                        this.bot.isMobile,
+                        'LINK-OFFERS',
+                        `Skipped card | section=${card.section} | points=${card.points} | reason=${card.reason} | url=${card.url}`
+                    )
+                }
+                return { urls, statusCards: cards.length }
             }
-            await page.waitForSelector('a[href*="PROGRAMNAME="]', { timeout: 10000 }).catch(() => {})
-
-            const hrefs = await page.$$eval('a[href*="PROGRAMNAME="]', links =>
-                links.map(link => (link as HTMLAnchorElement).href)
-            )
-            urls = filterLinkOfferUrls(hrefs)
 
             const totalAnchors = await page
                 .locator('a')
@@ -209,17 +213,15 @@ export class LinkOffers extends BaseActivity {
             this.bot.logger.info(
                 this.bot.isMobile,
                 'LINK-OFFERS',
-                `DOM scrape | url=${page.url()} | totalAnchors=${totalAnchors} | programAnchors=${hrefs.length} | pending=${urls.length}`
+                `DOM scrape | url=${page.url()} | totalAnchors=${totalAnchors} | programAnchors=0 | falling back to page HTML`
             )
-            if (!urls.length) {
-                const path = await import('path')
-                const shotPath = path.join(
-                    path.resolve(process.cwd(), this.bot.config.sessionPath),
-                    'link-offers-debug.png'
-                )
-                await page.screenshot({ path: shotPath, fullPage: true }).catch(() => {})
-                this.bot.logger.info(this.bot.isMobile, 'LINK-OFFERS', `Debug screenshot saved | ${shotPath}`)
-            }
+            const path = await import('path')
+            const shotPath = path.join(
+                path.resolve(process.cwd(), this.bot.config.sessionPath),
+                'link-offers-debug.png'
+            )
+            await page.screenshot({ path: shotPath, fullPage: true }).catch(() => {})
+            this.bot.logger.info(this.bot.isMobile, 'LINK-OFFERS', `Debug screenshot saved | ${shotPath}`)
         } catch (error) {
             this.bot.logger.debug(
                 this.bot.isMobile,
@@ -227,7 +229,61 @@ export class LinkOffers extends BaseActivity {
                 `DOM scrape failed | ${error instanceof Error ? error.message : String(error)}`
             )
         }
-        return urls
+
+        const html = await this.bot.browser.func.getRewardsPageHtml(URLs.rewards.earn, '/earn')
+        const urls = filterLinkOfferUrls(
+            (html ?? '')
+                .replace(/&amp;/g, '&')
+                .replace(/\u0026/gi, '&')
+                .match(LINK_OFFER_PATTERN) ?? []
+        )
+        return { urls, statusCards: 0 }
+    }
+
+    // Section only exists in the hydrated DOM, below the fold and lazily rendered - render /earn
+    // and scroll through the page to trigger it before reading the cards
+    private async renderEarnCards(page: Page): Promise<LinkCardStatus[]> {
+        await page.goto(URLs.rewards.earn, { waitUntil: 'domcontentloaded', timeout: 30000 })
+        await this.bot.utils.wait(3000)
+
+        for (let step = 0; step < 8; step++) {
+            await page.mouse.wheel(0, 1200).catch(() => {})
+            await page.evaluate(() => window.scrollBy(0, window.innerHeight)).catch(() => {})
+            await this.bot.utils.wait(800)
+            const found = await page
+                .locator('a[href*="PROGRAMNAME="]')
+                .count()
+                .catch(() => 0)
+            if (found > 0) break
+        }
+        await page.waitForSelector('a[href*="PROGRAMNAME="]', { timeout: 10000 }).catch(() => {})
+
+        return readLinkCardStatuses(page)
+    }
+
+    // Diagnostic only: credits still come from the balance delta. Tells which card actually
+    // flipped to complete, which the delayed balance cannot attribute
+    private async logCardStatusAfter(page: Page, visitedUrls: string[]) {
+        try {
+            const cards = await this.renderEarnCards(page)
+            // Match by form code: a completed card may come back with rnoreward=1 in its href
+            const formOf = (url: string) => linkOfferVisitKey('', url)
+            for (const url of visitedUrls) {
+                const instances = cards.filter(card => formOf(card.url) === formOf(url))
+                const complete = instances.length ? String(instances.some(card => card.complete)) : 'unknown'
+                this.bot.logger.info(
+                    this.bot.isMobile,
+                    'LINK-OFFERS',
+                    `Card status after | complete=${complete} | url=${url}`
+                )
+            }
+        } catch (error) {
+            this.bot.logger.debug(
+                this.bot.isMobile,
+                'LINK-OFFERS',
+                `Card status re-read failed | ${error instanceof Error ? error.message : String(error)}`
+            )
+        }
     }
 
     private linkOfferDiscoveryKey(url: string): string {

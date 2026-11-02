@@ -229,7 +229,8 @@ The "Keep earning" / "Seguir ganando" cards (news quiz, homepage quiz, image puz
 During the desktop pass the script renders `/earn`, scrolls until the lazily-rendered section appears, collects the offer links, and visits the pending ones. Notes:
 
 - **Locale matters.** These cards are market-gated - see the warning in [Account Setup](#account-setup). With a mismatched locale the section renders without them and the log reads `No pending Bing link offers found on /earn`.
-- Completed offers are filtered two ways: the `rnoreward=1` marker Rewards adds to the href, and a per-account daily ledger at `<sessionPath>/link-offers-history/YYYY-MM-DD.ndjson` (so a second run the same day logs `already visited today, skipping`).
+- Completed offers are filtered three ways: the card's own markup (a `.bg-statusSuccessRewardsBg` badge means complete; `aria-disabled`/`inert`/`.locked_*` means locked behind a level or the app - same markers as upstream v5, so it works in any language; logged as `Card status` / `Skipped card`), the `rnoreward=1` marker Rewards adds to the href, and a per-account daily ledger at `<sessionPath>/link-offers-history/YYYY-MM-DD.ndjson` (so a second run the same day logs `already visited today, skipping`). If the rendered DOM yields no cards, the page HTML is scanned instead, without status.
+- After the settle wait, `Card status after | complete=…` says which visited card actually flipped to complete - diagnostic only, credits still come from the balance delta.
 - Credits arrive asynchronously, so the per-offer line often says "credit not reflected yet" and the real outcome is the `Link offers batch complete` summary logged after a settle delay.
 - Gated by `activities.linkOffers`.
 
