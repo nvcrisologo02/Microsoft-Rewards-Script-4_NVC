@@ -36,6 +36,15 @@ export function filterLinkOfferUrls(rawUrls: string[]): string[] {
     return out.slice(0, MAX_LINK_OFFERS)
 }
 
+export function extractLinkOfferUrlsFromHtml(html: string): string[] {
+    return filterLinkOfferUrls(
+        html
+            .replace(/&amp;/g, '&')
+            .replace(/\\u0026/gi, '&')
+            .match(LINK_OFFER_PATTERN) ?? []
+    )
+}
+
 export class LinkOffers extends BaseActivity {
     public async doBingLinkOffers() {
         if (this.bot.isMobile) return
@@ -231,12 +240,7 @@ export class LinkOffers extends BaseActivity {
         }
 
         const html = await this.bot.browser.func.getRewardsPageHtml(URLs.rewards.earn, '/earn')
-        const urls = filterLinkOfferUrls(
-            (html ?? '')
-                .replace(/&amp;/g, '&')
-                .replace(/\u0026/gi, '&')
-                .match(LINK_OFFER_PATTERN) ?? []
-        )
+        const urls = extractLinkOfferUrlsFromHtml(html ?? '')
         return { urls, statusCards: 0 }
     }
 

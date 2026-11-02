@@ -38,11 +38,14 @@ export async function readLinkCardStatuses(page: Page): Promise<LinkCardStatus[]
         anchors.map(anchor => {
             const card = anchor.closest('.promo_cont') ?? anchor
             const badge = card.querySelector('.rounded-cornerCircular p.text-metadata, .point_cont .point')
+            // Only a disabled marker inside the card counts: an open modal can make the whole
+            // page inert, which would otherwise read every card as locked
+            const disabled = anchor.closest('[aria-disabled="true"], [data-disabled], [disabled], [inert]')
             return {
                 url: (anchor as HTMLAnchorElement).href,
                 complete: Boolean(card.querySelector('.bg-statusSuccessRewardsBg')),
                 locked: Boolean(
-                    anchor.closest('[aria-disabled="true"], [data-disabled], [disabled], [inert]') ||
+                    (disabled && card.contains(disabled)) ||
                     card.querySelector('.locked_point, .locked_level_required_text, #locked_level_required_text')
                 ),
                 section: anchor.closest('section[id]')?.id ?? '',

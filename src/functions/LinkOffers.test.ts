@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { filterLinkOfferUrls, linkOfferVisitKey } from './activities/rewards/LinkOffers'
+import { extractLinkOfferUrlsFromHtml, filterLinkOfferUrls, linkOfferVisitKey } from './activities/rewards/LinkOffers'
 
 const NEWS = 'https://www.bing.com/search?q=Bing%20news%20quiz&form=ML2BF3&PROGRAMNAME=BingDailyOfferIN'
 const PUZZLE = 'https://www.bing.com/spotlight/imagepuzzle?form=ML2BF0&PROGRAMNAME=BingDailyOfferIN'
@@ -29,4 +29,13 @@ test('la clave de visita combina cuenta y form, en minúsculas', () => {
 
 test('la clave distingue cuentas', () => {
     assert.notEqual(linkOfferVisitKey('a@b.com', NEWS), linkOfferVisitKey('c@d.com', NEWS))
+})
+
+test('el respaldo HTML decodifica los & escapados como \\u0026 en el payload RSC', () => {
+    const escaped = NEWS.replace(/&/g, String.fromCharCode(92) + 'u0026')
+    assert.deepEqual(extractLinkOfferUrlsFromHtml(`self.__next_f.push("href":"${escaped}")`), [NEWS])
+})
+
+test('el respaldo HTML decodifica &amp;', () => {
+    assert.deepEqual(extractLinkOfferUrlsFromHtml(`<a href="${NEWS.replace(/&/g, '&amp;')}">`), [NEWS])
 })
