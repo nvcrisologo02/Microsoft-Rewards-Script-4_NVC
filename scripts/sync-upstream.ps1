@@ -45,7 +45,8 @@ function Show-UpstreamBranchStatus {
     if ($LASTEXITCODE -ne 0 -or -not $lastTs) { return }
     $lastDate = [DateTimeOffset]::FromUnixTimeSeconds([long]$lastTs).LocalDateTime
     $idleDays = [int]((Get-Date) - $lastDate).TotalDays
-    $lastDay  = $lastDate.ToString('yyyy-MM-dd')
+    # Mismo formato y zona horaria que `git log --date=short`, para poder cruzar fechas.
+    $lastDay  = git log -1 --format=%cd --date=short $UpstreamRef
     if ($idleDays -ge $FrozenAfterDays) {
         Write-Host "[AVISO] $UpstreamRef lleva $idleDays días sin commits (último: $lastDay): upstream ya no desarrolla en esta rama." -ForegroundColor Yellow
     } else {

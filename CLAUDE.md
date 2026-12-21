@@ -11,7 +11,7 @@ Rules:
 
 ## Fork-specific notes
 
-This fork tracks `upstream/v4` (TheNetsky/Microsoft-Rewards-Script). Upstream sync runs through `scripts/sync-upstream.ps1`.
+This fork tracks `upstream/v4` (TheNetsky/Microsoft-Rewards-Script). Upstream sync runs through `scripts/sync-upstream.ps1`. Upstream moved to `upstream/v5` on 2026-10-31 (full rewrite: `src/functions` -> `src/rewards`, `scripts/api` -> `src/control-api`, new `rewardsMode: browser|api`), and `v4` has had no commits since 2026-09-02. Decision (2026-12-21): stay on v4 + fork. A `git merge upstream/v5` is not viable (it deletes the fork's `scripts/api/` and `src/functions/`), so the sync script only lists v5 commits and fixes worth having are ported by hand; re-check every month or two.
 
 ### Claiming paths beyond upstream
 
