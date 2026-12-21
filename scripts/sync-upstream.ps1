@@ -13,6 +13,11 @@
     Si hay conflictos o fallan los tests, la rama sync queda creada para
     resolverlos a mano; el script imprime los pasos restantes.
 
+    Además avisa si la rama que seguimos lleva meses sin commits y si upstream
+    desarrolla ya en una rama mayor (upstream/v5 desde 2026-10-31: reescritura
+    completa, no fusionable). Esas ramas solo se listan, nunca se fusionan:
+    los fixes que interesen se portan a mano.
+
 .EXAMPLE
     .\scripts\sync-upstream.ps1 -DryRun   # solo muestra qué hay nuevo
     .\scripts\sync-upstream.ps1           # sincroniza de verdad
@@ -24,10 +29,47 @@ param(
 $UpstreamUrl = 'https://github.com/TheNetsky/Microsoft-Rewards-Script.git'
 $UpstreamRef = 'upstream/v4'
 $MainBranch  = 'main'
+# Días sin commits en $UpstreamRef a partir de los cuales se considera congelada.
+$FrozenAfterDays = 60
+# Commits que se listan de cada rama upstream más nueva que la seguida.
+$NewerBranchLogLines = 15
 
 function Fail([string]$msg, [int]$code = 1) {
     Write-Host "[ERROR] $msg" -ForegroundColor Red
     exit $code
+}
+
+function Show-UpstreamBranchStatus {
+    # ¿Sigue viva la rama que seguimos?
+    $lastTs = git log -1 --format=%ct $UpstreamRef
+    if ($LASTEXITCODE -ne 0 -or -not $lastTs) { return }
+    $lastDate = [DateTimeOffset]::FromUnixTimeSeconds([long]$lastTs).LocalDateTime
+    $idleDays = [int]((Get-Date) - $lastDate).TotalDays
+    $lastDay  = $lastDate.ToString('yyyy-MM-dd')
+    if ($idleDays -ge $FrozenAfterDays) {
+        Write-Host "[AVISO] $UpstreamRef lleva $idleDays días sin commits (último: $lastDay): upstream ya no desarrolla en esta rama." -ForegroundColor Yellow
+    } else {
+        Write-Host "[INFO] Último commit en ${UpstreamRef}: $lastDay (hace $idleDays días)."
+    }
+
+    # ¿Hay ramas upstream/vN con N mayor que la seguida?
+    if ($UpstreamRef -notmatch 'v(\d+)$') { return }
+    $trackedMajor = [int]$Matches[1]
+    $newer = git branch -r --list 'upstream/v*' |
+        ForEach-Object { $_.Trim() } |
+        Where-Object { $_ -match '^upstream/v(\d+)$' -and [int]$Matches[1] -gt $trackedMajor } |
+        Sort-Object { [int][regex]::Match($_, '\d+$').Value }
+    foreach ($branch in $newer) {
+        $count = [int](git rev-list --count "$UpstreamRef..$branch")
+        $branchDay = git log -1 --format=%cd --date=short $branch
+        Write-Host ''
+        Write-Host "[AVISO] Upstream desarrolla ahora en ${branch}: $count commits que no están en $UpstreamRef (último: $branchDay)." -ForegroundColor Yellow
+        Write-Host '        Es una reescritura: este script no la fusiona. Revisa a mano si algún fix conviene portar:'
+        git log --format='  %h %ad %s' --date=short "$UpstreamRef..$branch" | Select-Object -First $NewerBranchLogLines
+        if ($count -gt $NewerBranchLogLines) {
+            Write-Host "  ... y $($count - $NewerBranchLogLines) más (git log --oneline $UpstreamRef..$branch)"
+        }
+    }
 }
 
 $root = git rev-parse --show-toplevel
@@ -50,13 +92,16 @@ Write-Host '[INFO] Descargando upstream...'
 git fetch upstream --quiet
 if ($LASTEXITCODE -ne 0) { Fail 'git fetch upstream falló (¿sin red?).' }
 
+Show-UpstreamBranchStatus
+Write-Host ''
+
 $pending = [int](git rev-list --count "$MainBranch..$UpstreamRef")
 if ($pending -eq 0) {
-    Write-Host '[OK] Ya estamos al día con upstream.' -ForegroundColor Green
+    Write-Host "[OK] Ya estamos al día con $UpstreamRef." -ForegroundColor Green
     exit 0
 }
 
-Write-Host "[INFO] $pending commits nuevos en upstream:" -ForegroundColor Cyan
+Write-Host "[INFO] $pending commits nuevos en ${UpstreamRef}:" -ForegroundColor Cyan
 git log --oneline "$MainBranch..$UpstreamRef" | Select-Object -First 30
 if ($pending -gt 30) { Write-Host "  ... y $($pending - 30) más" }
 
