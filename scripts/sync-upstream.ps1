@@ -41,12 +41,12 @@ function Fail([string]$msg, [int]$code = 1) {
 
 function Show-UpstreamBranchStatus {
     # ¿Sigue viva la rama que seguimos?
-    $lastTs = git log -1 --format=%ct $UpstreamRef
+    $lastTs = git log -1 --format=%at $UpstreamRef
     if ($LASTEXITCODE -ne 0 -or -not $lastTs) { return }
     $lastDate = [DateTimeOffset]::FromUnixTimeSeconds([long]$lastTs).LocalDateTime
     $idleDays = [int]((Get-Date) - $lastDate).TotalDays
-    # Mismo formato y zona horaria que `git log --date=short`, para poder cruzar fechas.
-    $lastDay  = git log -1 --format=%cd --date=short $UpstreamRef
+    # Fecha de autor, mismo formato y zona que `git log --date=short`, para poder cruzar fechas.
+    $lastDay  = git log -1 --format=%ad --date=short $UpstreamRef
     if ($idleDays -ge $FrozenAfterDays) {
         Write-Host "[AVISO] $UpstreamRef lleva $idleDays días sin commits (último: $lastDay): upstream ya no desarrolla en esta rama." -ForegroundColor Yellow
     } else {
@@ -62,7 +62,7 @@ function Show-UpstreamBranchStatus {
         Sort-Object { [int][regex]::Match($_, '\d+$').Value }
     foreach ($branch in $newer) {
         $count = [int](git rev-list --count "$UpstreamRef..$branch")
-        $branchDay = git log -1 --format=%cd --date=short $branch
+        $branchDay = git log -1 --format=%ad --date=short $branch
         Write-Host ''
         Write-Host "[AVISO] Upstream desarrolla ahora en ${branch}: $count commits que no están en $UpstreamRef (último: $branchDay)." -ForegroundColor Yellow
         Write-Host '        Es una reescritura: este script no la fusiona. Revisa a mano si algún fix conviene portar:'
